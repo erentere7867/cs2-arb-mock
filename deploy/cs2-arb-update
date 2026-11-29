@@ -32,6 +32,11 @@ target_dir=$(jq -er '.target_directory' <<< "$metadata")
 dashboard=$(jq -r 'any(.packages[].targets[]; .name == "cs2-arb-dashboard" and (.kind | index("bin") != null))' <<< "$metadata")
 bins=(--bin cs2-arb)
 units=(cs2-arb-watch.service cs2-arb-mock@cs2.service cs2-arb-mock@rust.service)
+for feed in cs2-arb-skinport-feed@cs2.service cs2-arb-skinport-feed@rust.service; do
+    if systemctl is-enabled --quiet "$feed"; then
+        units+=("$feed")
+    fi
+done
 if [[ $dashboard == true ]]; then
     bins+=(--bin cs2-arb-dashboard)
     units+=(cs2-arb-dashboard.service)
@@ -57,6 +62,10 @@ if [[ $dashboard == false ]] && systemctl is-active --quiet cs2-arb-dashboard.se
 fi
 sudo systemctl restart "${units[@]}"
 systemctl --no-pager --lines=0 status "${units[@]}"
+if ! systemctl is-enabled --quiet cs2-arb-skinport-feed@cs2.service; then
+    printf '%s\n' 'First Skinport sale feed rollout: install deploy/cs2-arb-skinport-feed@.service, then run' \
+        'sudo systemctl daemon-reload && sudo systemctl enable --now cs2-arb-skinport-feed@cs2 cs2-arb-skinport-feed@rust.'
+fi
 if [[ $dashboard == true ]] && ! systemctl is-enabled --quiet cs2-arb-dashboard.service; then
     printf '%s\n' 'First dashboard rollout: run sudo systemctl enable --now cs2-arb-dashboard.' \
         'See deploy/README.md for optional journal access for the dashboard process running as ubuntu.'

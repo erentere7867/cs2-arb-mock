@@ -18,6 +18,11 @@ tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 ed25519-dalek.workspace = true
 rand.workspace = true
+# Skinport sale feed: Socket.IO over a websocket with the msgpack parser, optionally via SOCKS5.
+futures-util.workspace = true
+rmpv.workspace = true
+tokio-socks.workspace = true
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 wiremock = "0.6"

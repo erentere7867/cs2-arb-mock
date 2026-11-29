@@ -26,6 +26,7 @@ use serde::Deserialize;
 mod live;
 mod peg_runner;
 mod platform_audit;
+mod skinport_feed;
 mod watch;
 
 const DEFAULT_DB: &str = "data/events.db";
@@ -78,6 +79,14 @@ enum Command {
         database: String,
         #[arg(long)]
         once: bool,
+    },
+    /// Record Skinport's public live sale feed (individual sold prints) to SQLite.
+    SkinportFeed {
+        #[arg(long, default_value = DEFAULT_DB)]
+        database: String,
+        /// Stop after this many seconds instead of running until interrupted.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        seconds: Option<u64>,
     },
 }
 
@@ -355,6 +364,9 @@ async fn run(
     mut mock_report: impl Write,
 ) -> Result<()> {
     let config = read(&cli.config)?;
+    if let Command::SkinportFeed { database, seconds } = &cli.command {
+        return skinport_feed::run(&config, database, *seconds).await;
+    }
     if let Command::Watch { database, once } = cli.command {
         #[derive(Deserialize, Default)]
         #[serde(default)]
@@ -475,7 +487,9 @@ async fn run(
             let (inputs, tape) = offline(game, markets, history).await?;
             (inputs, Some(backtest_output_dir(game, output_dir)), tape)
         }
-        Command::Watch { .. } => unreachable!("handled before loading market configuration"),
+        Command::Watch { .. } | Command::SkinportFeed { .. } => {
+            unreachable!("handled before loading market configuration")
+        }
     };
     let kill_switch = KillSwitch::with_defaults();
     let peg_config = settings.peg_bid.clone();

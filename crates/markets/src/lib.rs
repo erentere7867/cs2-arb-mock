@@ -20,6 +20,7 @@ pub mod gate;
 mod http;
 pub mod limiter;
 pub mod skinport;
+pub mod skinport_feed;
 pub mod waxpeer;
 
 pub use cache::Cached;

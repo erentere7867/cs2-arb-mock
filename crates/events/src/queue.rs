@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use cs2_arb_core::{
-    BuyOrderPoll, EmptyListingPoll, Error, Game, MarketEvent, PriceSnapshot, Result, Sale,
+    BuyOrderPoll, EmptyListingPoll, Error, Game, MarketEvent, Platform, PriceSnapshot, Result,
+    Sale, SkinportFeedSale,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
@@ -469,6 +470,59 @@ impl EventQueue {
             .await
             .map_err(storage)?;
         tx.commit().await.map_err(storage)
+    }
+
+    /// Persist Skinport sale-feed prints, skipping ones already stored, and prune prints
+    /// received before `retain_since`. They stay out of `market_sales`, so nothing reads
+    /// them as peg-exit evidence or treats `received_at` as a sale time.
+    pub async fn record_skinport_feed_sales(
+        &self,
+        sales: &[SkinportFeedSale],
+        retain_since: DateTime<Utc>,
+    ) -> Result<u64> {
+        let mut tx = self.pool.begin().await.map_err(storage)?;
+        let mut inserted = 0;
+        for sale in sales.iter().filter(|sale| {
+            sale.platform == Platform::Skinport
+                && sale.price.0 > 0
+                && sale.received_at >= retain_since
+        }) {
+            inserted += sqlx::query("INSERT INTO skinport_feed_sales (app_id, sale_id, received_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING")
+                .bind(i64::from(sale.app_id))
+                .bind(sale.sale_id())
+                .bind(to_millis(sale.received_at))
+                .bind(serde_json::to_string(sale).map_err(storage)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?
+                .rows_affected();
+        }
+        sqlx::query("DELETE FROM skinport_feed_sales WHERE received_at < ?")
+            .bind(to_millis(retain_since))
+            .execute(&mut *tx)
+            .await
+            .map_err(storage)?;
+        tx.commit().await.map_err(storage)?;
+        Ok(inserted)
+    }
+
+    /// Skinport sale-feed prints for `app_id` received in `from..=through`, oldest first.
+    pub async fn load_skinport_feed_sales(
+        &self,
+        app_id: u32,
+        from: DateTime<Utc>,
+        through: DateTime<Utc>,
+    ) -> Result<Vec<SkinportFeedSale>> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT payload FROM skinport_feed_sales WHERE app_id = ? AND received_at BETWEEN ? AND ? ORDER BY received_at, sale_id")
+            .bind(i64::from(app_id))
+            .bind(to_millis(from))
+            .bind(to_millis(through))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(storage)?;
+        rows.into_iter()
+            .map(|(payload,)| serde_json::from_str(&payload).map_err(storage))
+            .collect()
     }
 
     /// Quotes and verified sales in `from..=through`, as the regime gate reads them.

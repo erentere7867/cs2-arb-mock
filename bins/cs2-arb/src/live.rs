@@ -202,14 +202,14 @@ fn skinport_window_limit(net: &NetConfig) -> WindowLimit {
     combined.unwrap_or(WindowLimit::SKINPORT)
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
+pub(crate) fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
 }
 
-fn redact_url_for_log(raw: &str) -> String {
+pub(crate) fn redact_url_for_log(raw: &str) -> String {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return "<invalid-url>".into();
     };

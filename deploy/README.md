@@ -24,7 +24,15 @@ sudo systemctl daemon-reload
 ./deploy/cs2-arb-update main
 sudo systemctl enable cs2-arb-watch cs2-arb-mock@cs2 cs2-arb-mock@rust
 sudo systemctl enable --now cs2-arb-dashboard
+sudo systemctl enable --now cs2-arb-skinport-feed@cs2 cs2-arb-skinport-feed@rust
 ```
+
+`cs2-arb-skinport-feed@cs2` and `@rust` each hold one Skinport sale-feed websocket
+open and record individual `sold` prints to `skinport_feed_sales` in `events.db`,
+stamped with the time they were received (the feed sends no sale time). They use
+`SKINPORT_PROXY_URL` from `.env` when set (SOCKS5 only), take none of the Skinport
+REST quota, and reconnect with backoff (1 s doubling to 5 min) without affecting
+the mock units. The updater restarts them once they are enabled.
 
 Run `sudo systemctl enable --now cs2-arb-dashboard` once on first rollout so
 the dashboard starts now and on later boots. The updater restarts it on

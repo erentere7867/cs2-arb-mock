@@ -18,5 +18,5 @@ pub use fees::{
 pub use game::{Game, RUST_APP_ID};
 pub use market::{
     comparable_wear, BuyOrder, BuyOrderPoll, EmptyListingPoll, FloatBucket, ItemId, Listing,
-    MarketClient, Platform, PriceSnapshot, Sale, WearTier,
+    MarketClient, Platform, PriceSnapshot, Sale, SkinportFeedSale, WearTier,
 };

@@ -1,7 +1,7 @@
 //! Wires [`PegBidStrategy`], [`BuyOrderFillSimulator`], and [`RelistEngine`] into
 //! the CLI mock simulation runner and formats the CLI dashboard/logs.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, Utc};
@@ -374,6 +374,7 @@ pub fn run_peg_bid_engine(
     let mut latest_prices: HashMap<(Platform, ItemId, Option<FloatBucket>), Money> = HashMap::new();
     let mut accounted_fee_losses = Money(0);
     let mut last_regime = market_regime.map(|_| RegimeState::default());
+    let mut bypassed_positions = HashSet::new();
     let mut last_status = None;
 
     while let Some(now) = times.pop_first() {
@@ -500,6 +501,12 @@ pub fn run_peg_bid_engine(
                     strategy.mark_filled(&report.fill.order.id);
                 }
                 if let Some(pos) = report.position {
+                    if regime
+                        .as_ref()
+                        .is_some_and(|state| state.state.gate_bypassed)
+                    {
+                        bypassed_positions.insert(pos.id.clone());
+                    }
                     relist.track_filled_position(
                         pos,
                         &report.fill,
@@ -632,8 +639,7 @@ pub fn run_peg_bid_engine(
                 cost_basis: pos.cost_basis,
                 locked_until: pos.locked_until,
                 remaining_lock_secs: rem.num_seconds().max(0),
-                regime_bypassed: market_regime
-                    .is_some_and(|regime| regime.bypassed_at(pos.acquired_at)),
+                regime_bypassed: bypassed_positions.contains(&pos.id),
             })
             .collect(),
         None => Vec::new(),
@@ -649,7 +655,15 @@ pub fn run_peg_bid_engine(
         active_asks_count: relist.active_asks().len(),
         bids_placed,
         bids_filled,
-        realized_sales: relist.realized_sales().to_vec(),
+        realized_sales: relist
+            .realized_sales()
+            .iter()
+            .cloned()
+            .map(|sale| RealizedRelistSale {
+                regime_bypassed: bypassed_positions.contains(&sale.position_id),
+                ..sale
+            })
+            .collect(),
         realized_buy_order_pnl: relist
             .total_realized_pnl()
             .checked_sub(simulator.realized_bid_fee_losses())?,

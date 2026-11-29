@@ -180,6 +180,9 @@ pub struct RealizedRelistSale {
     pub trailing_volume: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instant: bool,
+    /// Bought while the regime gate was bypassed for missing history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regime_bypassed: bool,
 }
 
 /// Outputs emitted by one monitoring tick of [`RelistEngine::step`].
@@ -654,6 +657,7 @@ impl RelistEngine {
                 sold_at: now,
                 trailing_volume: trailing_vol,
                 instant: bid_level.is_some(),
+                regime_bypassed: false,
             };
 
             self.total_realized_pnl = self.total_realized_pnl.checked_add(realized_net_pnl)?;

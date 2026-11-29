@@ -138,7 +138,7 @@ def dmarket_stats(dm, title, now):
     offers = dm.get("/marketplace-api/v2/offers", q([
         ("gameId", "rust"), ("title", title), ("orderBy", "price"), ("orderDir", "asc"), ("limit", "5"),
     ]))
-    asks = [cents(o["price"]) for o in (offers.get("objects") or offers.get("offers") or []) if o.get("price")]
+    asks = [int(o["priceCents"]) for o in offers.get("items") or [] if o.get("priceCents")]
     base = "/marketplace-api/v1/targets-by-title/rust/"
     targets = dm.get(base + urllib.parse.quote(title, safe=""), signed_path=base + title)
     bids = [cents(o["price"]) for o in (targets.get("orders") or []) if o.get("price")]

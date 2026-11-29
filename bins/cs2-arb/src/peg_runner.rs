@@ -121,6 +121,16 @@ impl PegBidDashboard {
             seller_fees_cents = self.total_seller_fees.0,
             "peg-bid dashboard summary"
         );
+        for skip in &self.peg_skips {
+            tracing::info!(
+                platform = ?skip.platform,
+                item = %skip.item,
+                float_bucket = ?skip.float_bucket,
+                reason = %skip.reason,
+                as_of = ?self.peg_skips_as_of,
+                "peg bid skipped"
+            );
+        }
         for bid in &self.active_mock_bids {
             tracing::info!(
                 platform = ?bid.order.platform,

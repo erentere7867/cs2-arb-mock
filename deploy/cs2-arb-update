@@ -48,6 +48,9 @@ for feed in "${feeds[@]}"; do
         else
             stale_feeds+=("$feed")
         fi
+    elif systemctl is-active --quiet "$feed" \
+        && ! "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
+        stale_feeds+=("$feed")
     fi
 done
 

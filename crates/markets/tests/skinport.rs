@@ -538,3 +538,58 @@ async fn shared_quota_caps_combined_cs2_and_rust_requests() {
     assert!(matches!(rust.items().await, Err(Error::RateLimited { .. })));
     assert_eq!(hits(&server, "/v1/items").await, 2);
 }
+
+#[tokio::test]
+async fn proxy_url_routes_requests_through_configured_http_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let proxy_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let n = socket.read(&mut buf).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = r#"[{"market_hash_name":"AK-47 | Redline (Field-Tested)","currency":"USD","min_price":19.5,"quantity":4}]"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        request
+    });
+
+    let cfg = SkinportConfig {
+        base_url: "http://skinport.test".into(),
+        proxy_url: Some(format!("http://{proxy_addr}")),
+        ..SkinportConfig::default()
+    };
+    let sp = client(cfg);
+    let items = sp.items().await.unwrap();
+    let request = proxy_task.await.unwrap();
+
+    assert!(request.starts_with("GET http://skinport.test/v1/items?"));
+    assert_eq!(
+        items
+            .value
+            .get("AK-47 | Redline (Field-Tested)")
+            .unwrap()
+            .min_price,
+        Some(Money(1950))
+    );
+}
+
+#[test]
+fn rejects_unsupported_or_invalid_proxy_url() {
+    for bad in ["ftp://127.0.0.1:21", "not-a-url"] {
+        let cfg = SkinportConfig {
+            proxy_url: Some(bad.into()),
+            ..SkinportConfig::default()
+        };
+        let err = SkinportClient::with_config(fees(), cfg, Arc::new(NoopGate), clock())
+            .expect_err("bad proxy URL must fail");
+        assert!(matches!(err, Error::InvalidConfig(_)));
+    }
+}

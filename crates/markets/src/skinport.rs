@@ -57,11 +57,13 @@ pub const SALES_HISTORY_ENDPOINT: Endpoint = Endpoint {
     path: "/v1/sales/history",
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SkinportConfig {
     pub game: Game,
     /// Without trailing `/v1`; e.g. `https://api.skinport.com` or a mock server URL.
     pub base_url: String,
+    /// Optional HTTP(S) or SOCKS5 proxy URL used only for Skinport requests.
+    pub proxy_url: Option<String>,
     /// Response cache TTL. Skinport caches these responses for 5 minutes server-side.
     pub cache_ttl: Duration,
     /// Optional directory for the on-disk JSON mirror of the cache.
@@ -79,11 +81,31 @@ pub struct SkinportConfig {
     pub request_timeout: Option<Duration>,
 }
 
+impl std::fmt::Debug for SkinportConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkinportConfig")
+            .field("game", &self.game)
+            .field("base_url", &self.base_url)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "<redacted>"))
+            .field("cache_ttl", &self.cache_ttl)
+            .field("cache_dir", &self.cache_dir)
+            .field("shared_quota_path", &self.shared_quota_path)
+            .field("items_limit", &self.items_limit)
+            .field("sales_history_limit", &self.sales_history_limit)
+            .field("on_limit", &self.on_limit)
+            .field("serve_stale_on_limit", &self.serve_stale_on_limit)
+            .field("tradable_only", &self.tradable_only)
+            .field("request_timeout", &self.request_timeout)
+            .finish()
+    }
+}
+
 impl Default for SkinportConfig {
     fn default() -> Self {
         Self {
             game: Game::default(),
             base_url: DEFAULT_BASE_URL.into(),
+            proxy_url: None,
             cache_ttl: Duration::from_secs(300),
             cache_dir: None,
             shared_quota_path: None,
@@ -391,7 +413,13 @@ impl SkinportClient {
             .clone()
             .map(|path| SharedWindowLimiter::new(path, combined_limit, clock.clone()))
             .transpose()?;
-        let http = HttpCore::new(&config.base_url, config.request_timeout, gate, clock)?;
+        let http = HttpCore::with_proxy(
+            &config.base_url,
+            config.request_timeout,
+            config.proxy_url.as_deref(),
+            gate,
+            clock,
+        )?;
         Ok(Self {
             fees,
             limiter: SlidingWindowLimiter::new(combined_limit)?,

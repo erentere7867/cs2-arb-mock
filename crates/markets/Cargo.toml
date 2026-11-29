@@ -9,8 +9,9 @@ cs2-arb-core.workspace = true
 cs2-arb-net.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
-# `brotli` lets reqwest transparently decode Skinport's mandatory `br` responses.
-reqwest = { workspace = true, features = ["brotli"] }
+# `brotli` lets reqwest transparently decode Skinport's mandatory `br` responses;
+# `socks` allows routing Skinport through a local SOCKS5 proxy (e.g. wireproxy/Tailscale).
+reqwest = { workspace = true, features = ["brotli", "socks"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs"] }

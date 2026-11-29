@@ -612,6 +612,19 @@ async fn skinport_feed_prints_are_deduplicated_pruned_and_kept_out_of_market_sal
     let retain_since = now - TimeDelta::days(40);
     assert_eq!(
         queue
+            .record_skinport_feed_sales(730, std::slice::from_ref(&old), now - TimeDelta::days(50))
+            .await
+            .unwrap(),
+        1
+    );
+    let mut rust_print = old.clone();
+    rust_print.app_id = 252490;
+    queue
+        .record_skinport_feed_sales(252490, &[rust_print.clone()], now - TimeDelta::days(50))
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
             .record_skinport_feed_sales(730, &[old, fresh.clone(), fresh.clone()], retain_since)
             .await
             .unwrap(),
@@ -625,10 +638,17 @@ async fn skinport_feed_prints_are_deduplicated_pruned_and_kept_out_of_market_sal
         0
     );
     let stored = queue
-        .load_skinport_feed_sales(730, retain_since, now)
+        .load_skinport_feed_sales(730, now - TimeDelta::days(50), now)
         .await
         .unwrap();
     assert_eq!(stored, vec![fresh]);
+    assert_eq!(
+        queue
+            .load_skinport_feed_sales(252490, now - TimeDelta::days(50), now)
+            .await
+            .unwrap(),
+        vec![rust_print]
+    );
     let history = queue
         .load_market_history(Game::Cs2, retain_since, now)
         .await

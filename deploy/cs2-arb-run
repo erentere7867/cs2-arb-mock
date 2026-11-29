@@ -7,9 +7,11 @@ release=$(readlink -f -- current)
 database="$data/events.db"
 case "${1:-}" in
     watch) exec "$release/cs2-arb" --config "$release/config/default.toml" watch --database "$database" ;;
+    feed-cs2) exec "$release/cs2-arb" --config "$release/config/default.toml" skinport-feed --database "$database" ;;
+    feed-rust) exec "$release/cs2-arb" --config "$release/config/rust.toml" skinport-feed --database "$database" ;;
     cs2) config=config/default.toml ;;
     rust) config=config/rust.toml ;;
-    *) echo "Usage: cs2-arb-run {cs2|rust|watch}" >&2; exit 2 ;;
+    *) echo "Usage: cs2-arb-run {cs2|rust|watch|feed-cs2|feed-rust}" >&2; exit 2 ;;
 esac
 
 reports="$data/reports/$1"

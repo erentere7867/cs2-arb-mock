@@ -1,0 +1,22 @@
+[Unit]
+Description=Skinport live sale feed recorder (%i)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=ubuntu
+Environment=RUST_LOG=info
+# Only SKINPORT_PROXY_URL is read from here, to route the socket like Skinport REST reads.
+EnvironmentFile=/home/ubuntu/cs2-arb-mock/.env
+WorkingDirectory=/home/ubuntu/cs2-arb-mock-data
+ExecStart=/usr/local/bin/cs2-arb-run feed-%i
+Restart=always
+RestartSec=30s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/cs2-arb-mock-data
+
+[Install]
+WantedBy=multi-user.target

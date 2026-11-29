@@ -588,3 +588,70 @@ async fn strategy_transition_log_is_compare_and_append_and_persistent() {
     assert_eq!(log[1].event_id, Some(1));
     assert_eq!(log[1].occurred_at, t0() + TimeDelta::seconds(1));
 }
+
+#[tokio::test]
+async fn skinport_feed_prints_are_deduplicated_pruned_and_kept_out_of_market_sales() {
+    use cs2_arb_core::SkinportFeedSale;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.db");
+    let queue = EventQueue::open(path.to_str().unwrap()).await.unwrap();
+    let print = |product_id: u64, received_at| SkinportFeedSale {
+        platform: Platform::Skinport,
+        app_id: 730,
+        product_id,
+        asset_id: Some(1),
+        market_hash_name: "AK-47 | Redline (Field-Tested)".into(),
+        price: Money(2_250),
+        float_value: Some(0.21),
+        pattern: Some(7),
+        received_at,
+    };
+    let now = t0();
+    let old = print(1, now - TimeDelta::days(41));
+    let fresh = print(2, now);
+    let retain_since = now - TimeDelta::days(40);
+    assert_eq!(
+        queue
+            .record_skinport_feed_sales(730, std::slice::from_ref(&old), now - TimeDelta::days(50))
+            .await
+            .unwrap(),
+        1
+    );
+    let mut rust_print = old.clone();
+    rust_print.app_id = 252490;
+    queue
+        .record_skinport_feed_sales(252490, &[rust_print.clone()], now - TimeDelta::days(50))
+        .await
+        .unwrap();
+    assert_eq!(
+        queue
+            .record_skinport_feed_sales(730, &[old, fresh.clone(), fresh.clone()], retain_since)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        queue
+            .record_skinport_feed_sales(730, std::slice::from_ref(&fresh), retain_since)
+            .await
+            .unwrap(),
+        0
+    );
+    let stored = queue
+        .load_skinport_feed_sales(730, now - TimeDelta::days(50), now)
+        .await
+        .unwrap();
+    assert_eq!(stored, vec![fresh]);
+    assert_eq!(
+        queue
+            .load_skinport_feed_sales(252490, now - TimeDelta::days(50), now)
+            .await
+            .unwrap(),
+        vec![rust_print]
+    );
+    let history = queue
+        .load_market_history(Game::Cs2, retain_since, now)
+        .await
+        .unwrap();
+    assert!(history.sales.is_empty());
+}

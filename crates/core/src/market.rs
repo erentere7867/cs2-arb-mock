@@ -161,6 +161,33 @@ pub struct Sale {
     pub verified: bool,
 }
 
+/// One `sold` event from Skinport's public sale feed.
+///
+/// The feed carries no sale time, so only `received_at` (when this process received the
+/// event) is kept, and it is never presented as the sale time. `platform` is always
+/// [`Platform::Skinport`], which is buy-only here, so these prints are never peg-exit
+/// evidence; they are stored apart from [`Sale`] for the dip tape, the regime index and
+/// backtests.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkinportFeedSale {
+    pub platform: Platform,
+    pub app_id: u32,
+    /// Skinport's listing id; the feed sends `saleId: null`, so this identifies the sale.
+    pub product_id: u64,
+    pub asset_id: Option<u64>,
+    pub market_hash_name: String,
+    pub price: Money,
+    pub float_value: Option<f64>,
+    pub pattern: Option<u32>,
+    pub received_at: DateTime<Utc>,
+}
+
+impl SkinportFeedSale {
+    pub fn sale_id(&self) -> String {
+        self.product_id.to_string()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PriceSnapshot {
     pub platform: Platform,

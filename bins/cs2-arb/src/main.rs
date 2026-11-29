@@ -462,6 +462,11 @@ async fn run(
     };
     let kill_switch = KillSwitch::with_defaults();
     let peg_config = settings.peg_bid.clone();
+    if peg_config.cross_venue_exits && !settings.relist.cross_venue {
+        return Err(Error::InvalidConfig(
+            "peg_bid.cross_venue_exits values exits on venues the relist only sells on with relist.cross_venue".into(),
+        ));
+    }
     let regime = Arc::new(MarketRegime::new(
         settings.market_regime.clone(),
         history

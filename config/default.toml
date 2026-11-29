@@ -151,12 +151,23 @@ lower_to_ceiling = false
 # Exit value comes from verified sales; asks can only lower it. Tier-only bids receive the
 # worst floats sellers route to them, so they are valued at the tier's 25th percentile.
 tier_only_exit_quantile = 0.25
-# Waxpeer has no verified sales feed, so with no haircut configured it places no peg bids.
-# Uncomment to value its exits at the ask median less this percentage (an assumption). Bids
-# then rest but still fill only on verified Waxpeer prints, which live reads do not supply.
+# Waxpeer publishes no sales tape over GET (https://docs.waxpeer.com/openapi.json: /v1/history
+# and /v2/buy-order-history return only the caller's own trades). A book is therefore also
+# valued on the other sell venues (CSFloat, DMarket, Waxpeer; Skinport is buy-only) from their
+# verified sales, with that venue's seller, withdrawal and cash-out fees and the bid venue's
+# buyer and deposit fees, once that venue has as many sales as the relist needs to list there
+# (min_sales_for_ask_fill). A P2P purchase lands in the Steam inventory, so it can be listed on
+# another venue after the 7-day hold above (Valve Trade Protection, 16 Jul 2025). Waxpeer bids
+# still fill only on verified Waxpeer prints, which live reads do not supply.
+cross_venue_exits = true
+cross_venue_min_sales = 15
+# Uncomment to value exits at the ask median less this percentage instead (an assumption).
 # ask_only_exit_haircut_pct = 10.0
 
 [relist]
+# List each lot on the sell venue with the best net proceeds (CSFloat, DMarket or Waxpeer,
+# never Skinport), given at least min_sales_for_ask_fill verified sales there.
+cross_venue = true
 lookback_days = 7
 min_median_samples = 1
 volume_window_days = 7

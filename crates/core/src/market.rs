@@ -15,6 +15,13 @@ pub enum Platform {
 
 impl Platform {
     pub const ALL: [Self; 4] = [Self::Skinport, Self::CsFloat, Self::DMarket, Self::Waxpeer];
+    /// Venues a position may be listed on. Skinport is buy-only here: purchases are paid by
+    /// card one at a time and no Skinport selling is simulated.
+    pub const SELL_VENUES: [Self; 3] = [Self::CsFloat, Self::DMarket, Self::Waxpeer];
+
+    pub fn is_sell_venue(self) -> bool {
+        Self::SELL_VENUES.contains(&self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

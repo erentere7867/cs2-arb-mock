@@ -78,7 +78,7 @@ sudo systemctl restart "${units[@]}"
 systemctl --no-pager --lines=0 status "${units[@]}"
 if [[ " ${units[*]} " != *" cs2-arb-skinport-feed@cs2.service "* ]] \
     && "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
-    printf '%s\n' 'First Skinport sale feed rollout, from the checkout:' \
+    printf '%s\n' 'Skinport sale feed recorders are not enabled (first rollout, or disabled by a rollback). From the checkout:' \
         'sudo install -m 644 deploy/cs2-arb-skinport-feed@.service /etc/systemd/system/' \
         'sudo install -m 755 deploy/cs2-arb-run deploy/cs2-arb-update /usr/local/bin/' \
         'sudo systemctl daemon-reload && sudo systemctl enable --now cs2-arb-skinport-feed@cs2 cs2-arb-skinport-feed@rust'

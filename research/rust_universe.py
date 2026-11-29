@@ -111,11 +111,9 @@ class DMarket:
             return json.load(resp)
 
 
-def cents(value):
-    if isinstance(value, dict):
-        value = value.get("USD", value.get("amount"))
-    text = str(value)
-    return round(float(text) * 100) if "." in text else int(text)
+def dollars_to_cents(value):
+    """Last-sales prices are USD decimals ("7", "118.00")."""
+    return round(float(value) * 100)
 
 
 def q(pairs):
@@ -129,7 +127,7 @@ def dmarket_stats(dm, title, now):
         if offset:
             pairs.append(("offset", str(offset)))
         rows = dm.get("/trade-aggregator/v1/last-sales", q(pairs)).get("sales") or []
-        sales += [(int(r["date"]), cents(r["price"]), r.get("txOperationType")) for r in rows]
+        sales += [(int(r["date"]), dollars_to_cents(r["price"]), r.get("txOperationType")) for r in rows]
         if len(rows) < 20 or int(rows[-1]["date"]) < now - 30 * 86400:
             break
         offset += 20
@@ -138,10 +136,15 @@ def dmarket_stats(dm, title, now):
     offers = dm.get("/marketplace-api/v2/offers", q([
         ("gameId", "rust"), ("title", title), ("orderBy", "price"), ("orderDir", "asc"), ("limit", "5"),
     ]))
-    asks = [int(o["priceCents"]) for o in offers.get("items") or [] if o.get("priceCents")]
+    asks = [
+        int(o["priceCents"])
+        for o in offers.get("items") or []
+        if o.get("priceCents") and not o.get("locked")
+        and (o.get("attributes") or {}).get("title") == title
+    ]
     base = "/marketplace-api/v1/targets-by-title/rust/"
     targets = dm.get(base + urllib.parse.quote(title, safe=""), signed_path=base + title)
-    bids = [cents(o["price"]) for o in (targets.get("orders") or []) if o.get("price")]
+    bids = [int(o["price"]) for o in (targets.get("orders") or []) if o.get("price")]
     return {
         "dm_sales_7d": len(d7),
         "dm_sales_30d": len(d30),

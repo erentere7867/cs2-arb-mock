@@ -36,10 +36,15 @@ impl Default for FeedRetention {
 pub async fn run(config: &str, database: &str, seconds: Option<u64>) -> Result<()> {
     let settings: FeedSettings =
         toml::from_str(config).map_err(|err| Error::InvalidConfig(err.message().to_owned()))?;
-    let retention = TimeDelta::try_days(i64::from(settings.market_history.retention_days.max(1)))
+    if settings.market_history.retention_days == 0 {
+        return Err(Error::InvalidConfig(
+            "market_history.retention_days must be at least 1".into(),
+        ));
+    }
+    let retention = TimeDelta::try_days(i64::from(settings.market_history.retention_days))
         .ok_or_else(|| {
-        Error::InvalidConfig("market_history.retention_days is out of range".into())
-    })?;
+            Error::InvalidConfig("market_history.retention_days is out of range".into())
+        })?;
     let mut feed = SaleFeedConfig::new(settings.game.app_id());
     if let Some(proxy_url) = non_empty_env("SKINPORT_PROXY_URL") {
         tracing::info!(

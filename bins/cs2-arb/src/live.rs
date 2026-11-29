@@ -213,14 +213,17 @@ fn redact_url_for_log(raw: &str) -> String {
     let Some((scheme, rest)) = raw.split_once("://") else {
         return "<invalid-url>".into();
     };
-    let (authority, tail) = match rest.find(['/', '?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
+    let authority = match rest.find(['/', '?', '#']) {
+        Some(idx) => &rest[..idx],
+        None => rest,
     };
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{tail}")
+    if host.is_empty() {
+        return "<invalid-url>".into();
+    }
+    format!("{scheme}://{host}")
 }
 
 fn skinport_shared_quota_path(database: &str) -> Option<PathBuf> {
@@ -689,8 +692,8 @@ mod tests {
             "socks5h://127.0.0.1:40000"
         );
         assert_eq!(
-            redact_url_for_log("https://relay.deno.dev/"),
-            "https://relay.deno.dev/"
+            redact_url_for_log("https://relay.example.com/secret-path?token=xyz"),
+            "https://relay.example.com"
         );
         assert_eq!(redact_url_for_log("not-a-url"), "<invalid-url>");
     }

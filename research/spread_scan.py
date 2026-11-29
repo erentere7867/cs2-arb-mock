@@ -32,6 +32,7 @@ import pathlib
 import statistics
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -66,9 +67,12 @@ def get_json(url: str) -> object:
     return json.loads(body)
 
 
+CACHE_MAX_AGE_SECS = 300
+
+
 def cached(path: pathlib.Path, url: str) -> object:
-    """Reuse a download from the same session; Skinport caches for five minutes anyway."""
-    if path.exists():
+    """Reuse a download younger than five minutes (Skinport's own cache); refetch otherwise."""
+    if path.exists() and time.time() - path.stat().st_mtime < CACHE_MAX_AGE_SECS:
         return json.loads(path.read_text(encoding="utf-8"))
     data = get_json(url)
     path.write_text(json.dumps(data), encoding="utf-8")

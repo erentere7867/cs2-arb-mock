@@ -322,6 +322,20 @@ let selected = "cs2";
 let data;
 let renderedReport;
 
+function replaceGrid(container, grid) {
+  const previous = container.querySelector(".grid");
+  const focused = document.activeElement;
+  const matches = link => link.href === focused.href
+    && link.closest("section").firstElementChild.textContent === focused.closest("section").firstElementChild.textContent
+    && link.closest("tr").textContent === focused.closest("tr").textContent;
+  const index = focused?.matches("a") && previous?.contains(focused)
+    ? Array.from(previous.querySelectorAll("a")).filter(matches).indexOf(focused) : -1;
+  const replacement = index < 0 ? null : Array.from(grid.querySelectorAll("a")).filter(matches)[index];
+  previous?.remove();
+  container.prepend(grid);
+  replacement?.focus({ preventScroll: true });
+}
+
 function render() {
   if (!data) return;
   const game = data.games.find(game => game.id === selected);
@@ -338,8 +352,7 @@ function render() {
     pegDetails(selected, "Active mock bids", reports.latest?.active_bids, "No active mock bids."),
     pegDetails(selected, "Locked inventory", reports.latest?.locked_inventory, "No locked inventory.")
   );
-  dashboard.querySelector(".grid")?.remove();
-  dashboard.prepend(grid);
+  replaceGrid(dashboard, grid);
 
   const reportKey = selected + ":" + (reports.history[0]?.at ?? "") + ":" + Boolean(reports.latest);
   if (reportKey !== renderedReport) {

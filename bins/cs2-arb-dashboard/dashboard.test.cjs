@@ -26,7 +26,7 @@ const context = vm.createContext({
   fetch: () => new Promise(() => {}),
 });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "src/dashboard.js"), "utf8"), context);
-const { marketplaceUrl, safeMarketUrl, itemLink, linkItemRows, decisionRows } = context;
+const { marketplaceUrl, safeMarketUrl, itemLink, linkItemRows, decisionRows, replaceGrid } = context;
 
 test("prefers supported external listing IDs, never synthetic IDs", () => {
   assert.equal(marketplaceUrl("cs2", "CsFloat", "Redline", "csfloat:123456789"),
@@ -70,6 +70,35 @@ test("combines new decisions with status and legacy decisions without one", () =
     ["Buy", "CSFloat", "Redline", "Filled", "csfloat:1"],
     ["Bid", "DMarket", "Alien Red", "", ""],
   ]);
+});
+
+test("keeps keyboard focus on the same decision after replacing the grid", () => {
+  function link(status) {
+    return {
+      href: "https://csfloat.com/search?market_hash_name=Redline",
+      closest: selector => selector === "tr"
+        ? { textContent: "BuyCSFloatRedline" + status }
+        : { firstElementChild: { textContent: "Mock item decisions" } },
+      matches: selector => selector === "a",
+      focus({ preventScroll }) {
+        assert.equal(preventScroll, true);
+        context.document.activeElement = this;
+      },
+    };
+  }
+  const focused = link("Rejected");
+  const newFilled = link("Filled");
+  const newRejected = link("Rejected");
+  context.document.activeElement = focused;
+  const oldGrid = {
+    contains: node => node === focused,
+    querySelectorAll: () => [focused],
+    remove() { context.document.activeElement = null; },
+  };
+  const newGrid = { querySelectorAll: () => [newFilled, newRejected] };
+  const container = { querySelector: () => oldGrid, prepend: node => assert.equal(node, newGrid) };
+  replaceGrid(container, newGrid);
+  assert.equal(context.document.activeElement, newRejected);
 });
 
 test("rejects non-web URLs, unapproved hosts and disguised destinations", () => {

@@ -790,12 +790,16 @@ pub fn evaluate_bid_economics(
     })
 }
 
-/// Lower nearest-rank quantile (`q` in `(0, 1]`) of a non-empty price slice, in cents.
-/// Rounding the rank down keeps the estimate on the conservative side.
+/// Linearly interpolated quantile (`q` in `[0, 1]`) of a non-empty price slice, rounded down
+/// to a cent, so `q = 0.5` equals [`median_cents`].
 pub fn quantile_cents(prices: &mut [i64], q: f64) -> Money {
     prices.sort_unstable();
-    let rank = ((prices.len() - 1) as f64 * q).floor() as usize;
-    Money(prices[rank.min(prices.len() - 1)])
+    let rank = (prices.len() - 1) as f64 * q.clamp(0.0, 1.0);
+    let lower = rank.floor() as usize;
+    let upper = (lower + 1).min(prices.len() - 1);
+    let fraction = rank - lower as f64;
+    let (low, high) = (prices[lower] as f64, prices[upper] as f64);
+    Money((low + (high - low) * fraction).floor() as i64)
 }
 
 /// Computes the conservative integer-cent median of a non-empty price slice.
@@ -1251,6 +1255,18 @@ mod tests {
             now,
         );
         assert_eq!(low, Some((Money(11_000), 3)));
+    }
+
+    #[test]
+    fn half_quantile_matches_the_median_on_even_samples() {
+        let prints = [8_000, 9_000, 10_001, 12_000];
+        assert_eq!(quantile_cents(&mut prints.clone(), 0.5), Money(9_500));
+        assert_eq!(
+            quantile_cents(&mut prints.clone(), 0.5),
+            median_cents(&mut prints.clone())
+        );
+        assert_eq!(quantile_cents(&mut prints.clone(), 0.25), Money(8_750));
+        assert_eq!(quantile_cents(&mut [7_000], 0.25), Money(7_000));
     }
 
     #[test]

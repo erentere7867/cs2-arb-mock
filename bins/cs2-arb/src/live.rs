@@ -353,6 +353,7 @@ pub async fn collect(
             buy_orders: Vec::new(),
             bid_refreshes,
             has_observed_bids: true,
+            cleared_listings: empty_listing_polls,
         },
         history,
     ))

@@ -302,6 +302,7 @@ pub fn run_peg_bid_engine(
     starting_cash: Option<Money>,
     accounts: Option<VenueAccounts>,
     market_regime: Option<&MarketRegime>,
+    cleared_listings: &[cs2_arb_core::EmptyListingPoll],
 ) -> Result<PegBidDashboard> {
     let resting_ttl = peg_config
         .resting_bid_ttl_secs
@@ -314,6 +315,7 @@ pub fn run_peg_bid_engine(
     };
     let mut simulator = BuyOrderFillSimulator::new(SimulationMode, sim_config, fees, 730)?;
     let mut relist = RelistEngine::new(relist_config)?;
+    relist.observe_cleared_listings(cleared_listings);
     if let Some(accounts) = accounts {
         for platform in Platform::ALL {
             if let Some(seconds) = accounts.sale_balance_hold(platform) {
@@ -341,6 +343,9 @@ pub fn run_peg_bid_engine(
 
     let mut times: BTreeSet<DateTime<Utc>> = BTreeSet::new();
     times.extend(sorted_snapshots.iter().map(|s| s.observed_at));
+    let cleared_times: std::collections::HashSet<DateTime<Utc>> =
+        cleared_listings.iter().map(|poll| poll.at).collect();
+    times.extend(cleared_times.iter().copied());
     times.extend(sorted_sales.iter().map(|s| s.sold_at));
     times.extend(sorted_bids.iter().map(|b| b.observed_at));
     times.extend(bid_refreshes.iter().map(|refresh| refresh.at));
@@ -363,6 +368,7 @@ pub fn run_peg_bid_engine(
             .get(snap_idx)
             .is_some_and(|s| s.observed_at == now);
         let market_tick = snapshot_tick
+            || cleared_times.contains(&now)
             || sorted_sales.get(sale_idx).is_some_and(|s| s.sold_at == now)
             || sorted_bids
                 .get(bid_idx)
@@ -735,7 +741,7 @@ mod tests {
     use super::*;
 
     fn fees() -> FeeSchedules {
-        FeeSchedules::from_toml(include_str!("../../../config/default.toml")).unwrap()
+        FeeSchedules::from_toml(include_str!("../../../data/fixtures/test_fees.toml")).unwrap()
     }
 
     fn item() -> ItemId {
@@ -872,6 +878,7 @@ mod tests {
             None,
             None,
             None,
+            &[],
         )
         .unwrap();
 
@@ -943,6 +950,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(mid_dashboard.bids_placed, 1);
@@ -996,6 +1004,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
 
@@ -1111,6 +1120,7 @@ mod tests {
                 Some(Money(50_000)),
                 None,
                 regime,
+                &[],
             )
             .unwrap()
         };
@@ -1159,6 +1169,9 @@ mod tests {
         let config = PegBidConfig {
             lower_to_ceiling: true,
             min_median_samples: 1,
+            // No sales are supplied: these ticks test book reactions, so value the exit
+            // from asks explicitly rather than from a sales tape.
+            ask_only_exit_haircut_pct: Some(0.0),
             ..PegBidConfig::default()
         };
         let fees = fees();
@@ -1179,6 +1192,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 2);
@@ -1221,6 +1235,9 @@ mod tests {
         let config = PegBidConfig {
             lower_to_ceiling: true,
             min_median_samples: 1,
+            // No sales are supplied: these ticks test book reactions, so value the exit
+            // from asks explicitly rather than from a sales tape.
+            ask_only_exit_haircut_pct: Some(0.0),
             ..PegBidConfig::default()
         };
         let fees = fees();
@@ -1244,6 +1261,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 1);
@@ -1326,6 +1344,9 @@ mod tests {
                 lower_to_ceiling: true,
                 min_median_samples: 1,
                 lookback_days: 1,
+                // No sales are supplied: these ticks test book reactions, so value the exit
+                // from asks explicitly rather than from a sales tape.
+                ask_only_exit_haircut_pct: Some(0.0),
                 ..PegBidConfig::default()
             },
             RelistConfig::default(),
@@ -1337,6 +1358,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 2);
@@ -1409,6 +1431,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 1);

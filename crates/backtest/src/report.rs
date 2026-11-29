@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
-use cs2_arb_core::{Error, FloatBucket, ItemId, Money, Platform, Result, TradeFees};
+use cs2_arb_core::{
+    Error, FloatBucket, ItemId, Money, Order, OrderSide, Platform, Result, TradeFees,
+};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_DISCLAIMER: &str = "Mock simulation only. Results come from replaying \
@@ -18,17 +20,29 @@ pub enum DecisionAction {
     Relist,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuyDecisionStatus {
+    Filled,
+    Rejected,
+    Pending,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemDecision {
     pub action: DecisionAction,
     pub platform: Platform,
     pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<BuyDecisionStatus>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub listing_ids: BTreeSet<String>,
 }
 
+type DecisionKey = (Platform, String, Option<BuyDecisionStatus>);
+
 #[derive(Default)]
-pub struct ItemDecisions(HashMap<(Platform, String), BTreeSet<String>>);
+pub struct ItemDecisions(HashMap<DecisionKey, BTreeSet<String>>);
 
 impl ItemDecisions {
     pub fn record(
@@ -37,8 +51,29 @@ impl ItemDecisions {
         item: &ItemId,
         listing_ids: impl IntoIterator<Item = String>,
     ) {
+        self.record_with_status(platform, item, None, listing_ids);
+    }
+
+    pub(crate) fn record_buy(
+        &mut self,
+        order: &Order,
+        status: BuyDecisionStatus,
+        listing_ids: impl IntoIterator<Item = String>,
+    ) {
+        if order.side == OrderSide::Buy {
+            self.record_with_status(order.platform, &order.item, Some(status), listing_ids);
+        }
+    }
+
+    fn record_with_status(
+        &mut self,
+        platform: Platform,
+        item: &ItemId,
+        status: Option<BuyDecisionStatus>,
+        listing_ids: impl IntoIterator<Item = String>,
+    ) {
         self.0
-            .entry((platform, item.market_hash_name.clone()))
+            .entry((platform, item.market_hash_name.clone(), status))
             .or_default()
             .extend(listing_ids);
     }
@@ -47,15 +82,20 @@ impl ItemDecisions {
         let mut rows: Vec<_> = self
             .0
             .into_iter()
-            .map(|((platform, item), listing_ids)| ItemDecision {
+            .map(|((platform, item, status), listing_ids)| ItemDecision {
                 action,
                 platform,
                 item,
+                status,
                 listing_ids,
             })
             .collect();
         rows.sort_unstable_by(|a, b| {
-            (platform_name(a.platform), &a.item).cmp(&(platform_name(b.platform), &b.item))
+            (platform_name(a.platform), &a.item, a.status).cmp(&(
+                platform_name(b.platform),
+                &b.item,
+                b.status,
+            ))
         });
         rows
     }
@@ -66,22 +106,28 @@ pub fn write_item_decisions(out: &mut String, heading: &str, rows: &[ItemDecisio
         return;
     }
     let _ = writeln!(out, "\n{heading}\n");
-    let _ = writeln!(out, "| Action | Platform | Item | Listing ID |");
-    let _ = writeln!(out, "| --- | --- | --- | --- |");
+    let _ = writeln!(out, "| Action | Platform | Item | Listing ID | Status |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
     for row in rows {
         let action = match row.action {
             DecisionAction::Buy => "Buy",
             DecisionAction::Bid => "Bid",
             DecisionAction::Relist => "Relist",
         };
+        let status = match row.status {
+            Some(BuyDecisionStatus::Filled) => "Filled",
+            Some(BuyDecisionStatus::Rejected) => "Rejected",
+            Some(BuyDecisionStatus::Pending) => "Pending",
+            None => "",
+        };
         let platform = platform_name(row.platform);
         let item = escape_md_cell(&row.item);
         if row.listing_ids.is_empty() {
-            let _ = writeln!(out, "| {action} | {platform} | {item} | |");
+            let _ = writeln!(out, "| {action} | {platform} | {item} | | {status} |");
         }
         for id in &row.listing_ids {
             let id = escape_md_cell(id);
-            let _ = writeln!(out, "| {action} | {platform} | {item} | {id} |");
+            let _ = writeln!(out, "| {action} | {platform} | {item} | {id} | {status} |");
         }
     }
 }

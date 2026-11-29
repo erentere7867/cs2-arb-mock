@@ -26,7 +26,7 @@ const context = vm.createContext({
   fetch: () => new Promise(() => {}),
 });
 vm.runInContext(fs.readFileSync(path.join(__dirname, "src/dashboard.js"), "utf8"), context);
-const { marketplaceUrl, safeMarketUrl, itemLink, linkItemRows } = context;
+const { marketplaceUrl, safeMarketUrl, itemLink, linkItemRows, decisionRows } = context;
 
 test("prefers supported external listing IDs, never synthetic IDs", () => {
   assert.equal(marketplaceUrl("cs2", "CsFloat", "Redline", "csfloat:123456789"),
@@ -58,6 +58,18 @@ test("builds Skinport item slugs and falls back for unverified spellings", () =>
     "https://skinport.com/item/stattrak-m4a1-s-chantico-s-fire-field-tested");
   assert.equal(marketplaceUrl("cs2", "Skinport", "Café"),
     "https://steamcommunity.com/market/listings/730/Caf%C3%A9");
+});
+
+test("combines new decisions with status and legacy decisions without one", () => {
+  const headers = ["Action", "Platform", "Item", "Listing ID"];
+  const rows = decisionRows({ item_decisions: [
+    { headers: [...headers, "Status"], rows: [["Buy", "CSFloat", "Redline", "csfloat:1", "Filled"]] },
+    { headers, rows: [["Bid", "DMarket", "Alien Red", ""]] },
+  ] });
+  assert.deepEqual(Array.from(rows, row => Array.from(row)), [
+    ["Buy", "CSFloat", "Redline", "Filled", "csfloat:1"],
+    ["Bid", "DMarket", "Alien Red", "", ""],
+  ]);
 });
 
 test("rejects non-web URLs, unapproved hosts and disguised destinations", () => {

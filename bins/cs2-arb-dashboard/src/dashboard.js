@@ -122,13 +122,19 @@ function linkItemRows(game, headers, rows) {
     ? itemLink(game, row[platform], cell, row[listing])
     : cell));
 }
+const decisionHeaders = ["Action", "Platform", "Item", "Status", "Listing ID"];
+function decisionRows(latest) {
+  return latest?.item_decisions?.flatMap(({ headers, rows }) => {
+    const columns = decisionHeaders.map(header => headers.indexOf(header));
+    return rows.map(row => columns.map(index => row[index] ?? ""));
+  }) ?? [];
+}
 function decisionPanel(game, latest) {
-  const decisions = latest?.item_decisions?.flatMap(detail => detail.rows) ?? [];
+  const decisions = decisionRows(latest);
   if (!decisions.length) return null;
   const node = panel("Mock item decisions", "Buy, bid and relist selections from the latest completed batch. Links open marketplace pages in a new tab.", true);
-  const headers = ["Action", "Platform", "Item", "Listing ID"];
-  const rows = linkItemRows(game, headers, decisions);
-  node.append(table(headers.slice(0, 3), rows.map(row => row.slice(0, 3))));
+  const rows = linkItemRows(game, decisionHeaders, decisions);
+  node.append(table(decisionHeaders.slice(0, 4), rows.map(row => row.slice(0, 4))));
   return node;
 }
 

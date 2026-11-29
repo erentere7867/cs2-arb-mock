@@ -254,9 +254,9 @@ mod tests {
             dir.path().join("20261127T051211.123456789Z.md"),
             r"## Mock Buy Decisions
 
-| Action | Platform | Item | Listing ID |
-| --- | --- | --- | --- |
-| Buy | CSFloat | <b>AK-47</b> \| Redline | csfloat:123 |
+| Action | Platform | Item | Listing ID | Status |
+| --- | --- | --- | --- | --- |
+| Buy | CSFloat | <b>AK-47</b> \| Redline | csfloat:123 | Filled |
 
 ### Mock Bid & Relist Decisions
 
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(latest.item_decisions.len(), 2);
         assert_eq!(
             latest.item_decisions[0].rows[0],
-            ["Buy", "CSFloat", "<b>AK-47</b> | Redline", "csfloat:123"]
+            ["Buy", "CSFloat", "<b>AK-47</b> | Redline", "csfloat:123", "Filled"]
         );
         assert_eq!(
             latest.item_decisions[1].rows[0],

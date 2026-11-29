@@ -467,13 +467,13 @@ impl SkinportClient {
             }
         }
 
-        if let Err(err) = self.limiter.acquire(self.config.on_limit).await {
+        let acquire_result = if let Some(shared) = &self.shared_limiter {
+            shared.acquire(self.config.on_limit).await
+        } else {
+            self.limiter.acquire(self.config.on_limit).await
+        };
+        if let Err(err) = acquire_result {
             return self.stale_or(state, key, err);
-        }
-        if let Some(shared) = &self.shared_limiter {
-            if let Err(err) = shared.acquire(self.config.on_limit).await {
-                return self.stale_or(state, key, err);
-            }
         }
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("br"));
@@ -481,9 +481,10 @@ impl SkinportClient {
         let body = match self.http.get(&state.endpoint, key, headers).await {
             Ok(body) => body,
             Err(err @ Error::RateLimited { retry_after }) => {
-                self.limiter.penalize(retry_after);
                 if let Some(shared) = &self.shared_limiter {
                     shared.penalize(retry_after).await;
+                } else {
+                    self.limiter.penalize(retry_after);
                 }
                 return self.stale_or(state, key, err);
             }

@@ -250,6 +250,8 @@ pub struct PegBidStrategy {
     last_updated: HashMap<BookKey, DateTime<Utc>>,
     /// Why the latest `evaluate_with` pass placed no bid, per key.
     last_skips: HashMap<BookKey, PegBidSkipReason>,
+    /// When `last_skips` was computed.
+    skips_evaluated_at: Option<DateTime<Utc>>,
 }
 
 impl PegBidStrategy {
@@ -263,6 +265,7 @@ impl PegBidStrategy {
             active_bids: HashMap::new(),
             last_updated: HashMap::new(),
             last_skips: HashMap::new(),
+            skips_evaluated_at: None,
         })
     }
 
@@ -591,6 +594,8 @@ impl PegBidStrategy {
         mut place: impl FnMut(&Order, Option<&Order>) -> Result<PegBidPlacement>,
     ) -> Result<Vec<Order>> {
         self.ingest_buy_orders(buy_orders.iter().cloned());
+        self.last_skips.clear();
+        self.skips_evaluated_at = Some(now);
         let mut keys: Vec<BookKey> = self.top_bids.keys().cloned().collect();
         keys.sort_by(|a, b| {
             platform_slug(a.0)
@@ -714,6 +719,11 @@ impl PegBidStrategy {
                 .then_with(|| format!("{:?}", a.2).cmp(&format!("{:?}", b.2)))
         });
         skips
+    }
+
+    /// Time of the `evaluate_with` pass that produced [`Self::skip_reasons`].
+    pub fn skip_reasons_as_of(&self) -> Option<DateTime<Utc>> {
+        self.skips_evaluated_at
     }
 
     pub fn active_bids(&self) -> Vec<&ActivePegBid> {
@@ -1099,6 +1109,10 @@ mod tests {
             skips[0].3,
             PegBidSkipReason::ExceedsMarginCeiling { .. }
         ));
+        strat.replace_buy_orders(Platform::CsFloat, &item(), &[], now);
+        strat.evaluate(&[], &schedules, now).unwrap();
+        assert!(strat.skip_reasons().is_empty());
+        assert_eq!(strat.skip_reasons_as_of(), Some(now));
         let below = Money(ceiling.0 - 100);
         let later = now + Duration::seconds(1);
         assert_eq!(

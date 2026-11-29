@@ -63,6 +63,9 @@ pub struct PegBidDashboard {
     /// Books where the last evaluation placed no bid, with the reason.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub peg_skips: Vec<PegSkipRow>,
+    /// When the peg strategy last evaluated, i.e. how current `peg_skips` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peg_skips_as_of: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,7 +243,14 @@ impl PegBidDashboard {
         }
 
         if !self.peg_skips.is_empty() {
-            let _ = writeln!(out, "### Peg Bid Skips\n");
+            match self.peg_skips_as_of {
+                Some(at) => {
+                    let _ = writeln!(out, "### Peg Bid Skips (as of {})\n", at.to_rfc3339());
+                }
+                None => {
+                    let _ = writeln!(out, "### Peg Bid Skips\n");
+                }
+            }
             let _ = writeln!(out, "| Platform | Item | Reason |");
             let _ = writeln!(out, "| --- | --- | --- |");
             for skip in &self.peg_skips {
@@ -707,6 +717,7 @@ pub fn run_peg_bid_engine(
                 reason: describe_skip(reason),
             })
             .collect(),
+        peg_skips_as_of: strategy.skip_reasons_as_of(),
     })
 }
 

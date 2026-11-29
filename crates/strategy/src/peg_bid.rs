@@ -188,12 +188,27 @@ pub struct ActivePegBid {
 pub enum PegBidSkipReason {
     PlatformNotAllowed(Platform),
     NoBuyOrderData,
-    InsufficientMedianHistory { found: usize, required: usize },
+    InsufficientMedianHistory {
+        found: usize,
+        required: usize,
+    },
     NoProfitableCeiling,
-    ExceedsMarginCeiling { target_bid: Money, ceiling: Money },
-    CooldownActive { remaining_secs: i64 },
-    Debounced { current: Money, proposed: Money },
+    ExceedsMarginCeiling {
+        target_bid: Money,
+        ceiling: Money,
+    },
+    CooldownActive {
+        remaining_secs: i64,
+    },
+    Debounced {
+        current: Money,
+        proposed: Money,
+    },
     Unchanged,
+    /// The caller's placement check (regime, cash, risk limits) refused the bid.
+    PlacementRejected {
+        kept_resting: bool,
+    },
 }
 
 /// Outcome of evaluating one item/platform for peg bidding.
@@ -602,9 +617,20 @@ impl PegBidStrategy {
                     orders.push(active.order.clone());
                     self.record_placement(active);
                 }
-                PegBidPlacement::KeepResting => {}
+                PegBidPlacement::KeepResting => {
+                    self.last_skips.insert(
+                        key,
+                        PegBidSkipReason::PlacementRejected { kept_resting: true },
+                    );
+                }
                 PegBidPlacement::CancelResting => {
                     self.active_bids.remove(&key);
+                    self.last_skips.insert(
+                        key,
+                        PegBidSkipReason::PlacementRejected {
+                            kept_resting: false,
+                        },
+                    );
                 }
             }
         }

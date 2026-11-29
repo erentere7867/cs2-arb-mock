@@ -108,15 +108,17 @@ def main() -> int:
             avg, count = days[day]
             if avg < args.min_price:
                 continue
-            noon = dt.datetime.combine(day, dt.time(12), dt.timezone.utc)
+            # A daily average is only known once the day is over, so the day's quote and its
+            # reconstructed prints are published in the day's last minute, never earlier.
+            day_end = dt.datetime.combine(day + DAY, dt.time(0), dt.timezone.utc)
             price = int(avg)
             snapshots.append(
-                {"platform": "csfloat", "item": item, "float_bucket": None, "price": price, "observed_at": iso(noon)}
+                {"platform": "csfloat", "item": item, "float_bucket": None, "price": price,
+                 "observed_at": iso(day_end - dt.timedelta(seconds=1))}
             )
             n = min(count, args.max_sales_per_day)
             for i in range(n):
-                # Spread prints across the day, all strictly before the next day's quote.
-                at = dt.datetime.combine(day, dt.time(0), dt.timezone.utc) + dt.timedelta(seconds=(i + 0.5) * 86_400 / n)
+                at = day_end - dt.timedelta(seconds=60) + dt.timedelta(seconds=(i + 0.5) * 58 / n)
                 sales.append({
                     "id": f"recon-{item_key:08x}-{day.isoformat()}-{i}",
                     "platform": "csfloat",
@@ -136,7 +138,8 @@ def main() -> int:
         stressed = (len(one) >= 3 and statistics.median(one) <= math.log(1 - args.stress_1d / 100)) or (
             len(week) >= 3 and statistics.median(week) <= math.log(1 - args.stress_7d / 100)
         )
-        start = dt.datetime.combine(day, dt.time(0), dt.timezone.utc)
+        # The day's return is known at its close, so a stress window opens at the next midnight.
+        start = dt.datetime.combine(day + DAY, dt.time(0), dt.timezone.utc)
         if stressed and (open_until is None or start >= open_until):
             if open_until is not None:
                 events.append({"kind": "panic_window_closed", "branch": "market-stress", "closed_at": iso(open_until)})

@@ -37,7 +37,8 @@ Rerun the tools to refresh. These are mock results, not forecasts.
   dip + regime gate keeps 10 trades at +0.9%. The dip thesis and the regime
   gate contradict each other.
 - The Rust engine on the same history (`export_replay.py`) made 2 dip trades
-  (+$10.74, both in the October 2025 window). Its $100 position cap rejected
+  (+$10.74, both in the October 2025 window). This was measured before the export stopped
+  publishing each day's average and stress signal before the day closed; rerun it to refresh. Its $100 position cap rejected
   12 further signals on items above $100.
 
 ## Peg bid at the margin ceiling (CSFloat)

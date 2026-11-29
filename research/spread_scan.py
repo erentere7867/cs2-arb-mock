@@ -183,9 +183,10 @@ def main() -> int:
         print(f"  clear it on both the ask and the sale price:     {len(confirmed)}")
         for r in sorted(confirmed, key=lambda r: -r["sold_exit_pct"])[:15]:
             print(f"    {r['item'][:58]:58} buy {r['buy_ask'] / 100:8.2f} ask-exit {r['ask_exit_pct']:6.2f}% sold-exit {r['sold_exit_pct']:6.2f}%")
-        # Capacity: the simulator caps an order at 10% of trailing average daily volume,
-        # so a pair supports floor(weekly_sales / 70) units per day.
-        units = {r["item"]: sold[r["item"]][1] // 70 for r in confirmed}
+        # Capacity: the simulator caps an order at 10% of the buy venue's trailing average
+        # daily verified volume, so a pair supports floor(weekly_sales / 70) units per day.
+        # Waxpeer has no verified sales feed, so a Waxpeer buy gets no capacity at all.
+        units = {r["item"]: 0 if r["buy"] == "waxpeer" else sold[r["item"]][1] // 70 for r in confirmed}
         per_day = sum(r["sold_exit_net"] * units[r["item"]] for r in confirmed)
         print(f"  units/day allowed by the 10%-of-volume cap: {sum(units.values())}; "
               f"expected net if every one filled at the 7-day median: ${per_day / 100:.2f}/day")

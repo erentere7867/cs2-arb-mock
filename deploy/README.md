@@ -57,6 +57,12 @@ set a comma-separated list in `/home/ubuntu/cs2-arb-mock/.env`, such as
 `CS2_ARB_DISABLE_MARKETS=skinport`, and restart `cs2-arb-mock@cs2` and
 `cs2-arb-mock@rust`. Clear or remove the variable and restart to re-enable it.
 
+To route only Skinport reads through a proxy or HTTPS relay without affecting
+other venues, set `SKINPORT_PROXY_URL` (e.g. `socks5h://127.0.0.1:40000` for a
+local `wireproxy` SOCKS5 tunnel) or `SKINPORT_BASE_URL` in
+`/home/ubuntu/cs2-arb-mock/.env`, clear `CS2_ARB_DISABLE_MARKETS`, and restart
+both mock units.
+
 To block new simulated orders in both jobs, create
 `/home/ubuntu/cs2-arb-mock-data/KILL_SWITCH` (not a file in the checkout).
 To resume, remove the file and restart both mock units to clear the latched switch.

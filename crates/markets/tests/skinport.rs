@@ -538,3 +538,128 @@ async fn shared_quota_caps_combined_cs2_and_rust_requests() {
     assert!(matches!(rust.items().await, Err(Error::RateLimited { .. })));
     assert_eq!(hits(&server, "/v1/items").await, 2);
 }
+
+#[tokio::test]
+async fn proxy_url_routes_requests_through_configured_http_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let proxy_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let n = socket.read(&mut buf).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = r#"[{"market_hash_name":"AK-47 | Redline (Field-Tested)","currency":"USD","min_price":19.5,"quantity":4}]"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        request
+    });
+
+    let cfg = SkinportConfig {
+        base_url: "http://skinport.test".into(),
+        proxy_url: Some(format!("http://{proxy_addr}")),
+        ..SkinportConfig::default()
+    };
+    let sp = client(cfg);
+    let items = sp.items().await.unwrap();
+    let request = proxy_task.await.unwrap();
+
+    assert!(request.starts_with("GET http://skinport.test/v1/items?"));
+    assert_eq!(
+        items
+            .value
+            .get("AK-47 | Redline (Field-Tested)")
+            .unwrap()
+            .min_price,
+        Some(Money(1950))
+    );
+}
+
+#[tokio::test]
+async fn socks5h_proxy_routes_requests_with_remote_hostname_resolution() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let proxy_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Greeting: [VER=5, NMETHODS, METHODS...]
+        let mut head = [0u8; 2];
+        socket.read_exact(&mut head).await.unwrap();
+        assert_eq!(head[0], 5);
+        let mut methods = vec![0u8; head[1] as usize];
+        socket.read_exact(&mut methods).await.unwrap();
+        socket.write_all(&[5, 0]).await.unwrap();
+
+        // Request: [VER=5, CMD=1(CONNECT), RSV=0, ATYP=3(DOMAIN), LEN, HOST..., PORT(2)]
+        let mut req = [0u8; 4];
+        socket.read_exact(&mut req).await.unwrap();
+        assert_eq!(req, [5, 1, 0, 3]);
+        let mut len = [0u8; 1];
+        socket.read_exact(&mut len).await.unwrap();
+        let mut host = vec![0u8; len[0] as usize];
+        socket.read_exact(&mut host).await.unwrap();
+        let mut port = [0u8; 2];
+        socket.read_exact(&mut port).await.unwrap();
+        let target_host = String::from_utf8(host).unwrap();
+        let target_port = u16::from_be_bytes(port);
+        // Reply: succeeded, bound 127.0.0.1:0
+        socket
+            .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0])
+            .await
+            .unwrap();
+
+        let mut buf = [0u8; 2048];
+        let n = socket.read(&mut buf).await.unwrap();
+        let http_req = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body = r#"[{"market_hash_name":"AK-47 | Redline (Field-Tested)","currency":"USD","min_price":21.0,"quantity":2}]"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        (target_host, target_port, http_req)
+    });
+
+    let cfg = SkinportConfig {
+        base_url: "http://skinport.test".into(),
+        proxy_url: Some(format!("socks5h://{proxy_addr}")),
+        ..SkinportConfig::default()
+    };
+    let sp = client(cfg);
+    let items = sp.items().await.unwrap();
+    let (target_host, target_port, http_req) = proxy_task.await.unwrap();
+
+    assert_eq!(target_host, "skinport.test");
+    assert_eq!(target_port, 80);
+    assert!(http_req.starts_with("GET /v1/items?"));
+    assert_eq!(
+        items
+            .value
+            .get("AK-47 | Redline (Field-Tested)")
+            .unwrap()
+            .min_price,
+        Some(Money(2100))
+    );
+}
+
+#[test]
+fn rejects_unsupported_or_invalid_proxy_url() {
+    for bad in ["ftp://127.0.0.1:21", "not-a-url"] {
+        let cfg = SkinportConfig {
+            proxy_url: Some(bad.into()),
+            ..SkinportConfig::default()
+        };
+        let err = SkinportClient::with_config(fees(), cfg, Arc::new(NoopGate), clock())
+            .expect_err("bad proxy URL must fail");
+        assert!(matches!(err, Error::InvalidConfig(_)));
+    }
+}

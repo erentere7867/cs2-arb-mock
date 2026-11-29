@@ -38,6 +38,16 @@ impl HttpCore {
         gate: Arc<dyn RequestGate>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
+        Self::with_proxy(base_url, timeout, None, gate, clock)
+    }
+
+    pub(crate) fn with_proxy(
+        base_url: &str,
+        timeout: Option<Duration>,
+        proxy_url: Option<&str>,
+        gate: Arc<dyn RequestGate>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
         let base_url = base_url.trim_end_matches('/').to_owned();
         reqwest::Url::parse(&base_url)
             .map_err(|e| Error::InvalidConfig(format!("invalid base url: {e}")))?;
@@ -46,6 +56,19 @@ impl HttpCore {
             .redirect(reqwest::redirect::Policy::none())
             // No idle-pool timers: keeps paused-time tests deterministic and costs nothing.
             .pool_idle_timeout(None);
+        if let Some(raw_proxy) = proxy_url {
+            let parsed = reqwest::Url::parse(raw_proxy)
+                .map_err(|e| Error::InvalidConfig(format!("invalid proxy url: {e}")))?;
+            if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") {
+                return Err(Error::InvalidConfig(format!(
+                    "unsupported proxy scheme '{}' (expected http, https, socks5, or socks5h)",
+                    parsed.scheme()
+                )));
+            }
+            let proxy = reqwest::Proxy::all(raw_proxy)
+                .map_err(|_| Error::InvalidConfig("invalid proxy configuration".into()))?;
+            builder = builder.proxy(proxy);
+        }
         if let Some(timeout) = timeout {
             builder = builder.timeout(timeout);
         }

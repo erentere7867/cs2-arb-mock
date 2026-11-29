@@ -54,7 +54,7 @@ pub async fn run(config: &str, database: &str, seconds: Option<u64>) -> Result<(
     let sink_queue = queue.clone();
     let sink_clock = clock.clone();
     let app_id = feed.app_id;
-    let recorder = tokio::spawn(async move {
+    let mut recorder = tokio::spawn(async move {
         skinport_feed::run(&feed, sink_clock.as_ref(), receiver, |prints| {
             let queue = sink_queue.clone();
             let retain_since = prints[0].received_at - retention;
@@ -73,16 +73,25 @@ pub async fn run(config: &str, database: &str, seconds: Option<u64>) -> Result<(
         })
         .await
     });
-    match seconds {
-        Some(seconds) => tokio::time::sleep(Duration::from_secs(seconds)).await,
-        None => {
-            let _ = tokio::signal::ctrl_c().await;
+    let shutdown = async {
+        match seconds {
+            Some(seconds) => tokio::time::sleep(Duration::from_secs(seconds)).await,
+            None => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
         }
-    }
-    let _ = stop.send(true);
-    let result = recorder
-        .await
-        .map_err(|err| Error::Storage(format!("Skinport sale feed task: {err}")))?;
+    };
+    // A recorder that ends on its own (a storage error) must end the process so systemd
+    // restarts it, rather than leave it running without recording.
+    let finished = tokio::select! {
+        finished = &mut recorder => finished,
+        () = shutdown => {
+            let _ = stop.send(true);
+            recorder.await
+        }
+    };
+    let result =
+        finished.map_err(|err| Error::Storage(format!("Skinport sale feed task: {err}")))?;
     queue.close().await;
     result
 }

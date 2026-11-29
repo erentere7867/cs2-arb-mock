@@ -796,25 +796,32 @@ impl RelistEngine {
                 && q.price.0 > 0
                 && (bucket.is_none() || q.float_bucket == bucket)
         });
-        // Several buckets can quote at the same instant for a tier-level lot; any of them
-        // is a competing listing, so the cheapest one at the newest instant sets the market.
-        let newest = fresh
-            .clone()
-            .map(|q| q.observed_at)
-            .max()
-            .filter(|&newest| {
+        // A tier-level lot competes with every bucket's listings, so take each bucket's newest
+        // fresh quote and let the cheapest of them set the market. Buckets can be polled at
+        // different instants, and an empty listing poll after a quote clears it.
+        let mut newest: HashMap<Option<FloatBucket>, &PriceSnapshot> = HashMap::new();
+        for quote in fresh {
+            let entry = newest.entry(quote.float_bucket).or_insert(quote);
+            if (quote.observed_at, std::cmp::Reverse(quote.price.0))
+                > (entry.observed_at, std::cmp::Reverse(entry.price.0))
+            {
+                *entry = quote;
+            }
+        }
+        let cheapest = newest
+            .values()
+            .filter(|quote| {
                 !self.cleared_listings.iter().any(|poll| {
                     poll.platform == platform
                         && &poll.item == item
-                        && poll.at > newest
+                        && poll.at > quote.observed_at
                         && poll.at <= now
                 })
-            });
-        if let Some(newest) = newest {
-            return fresh
-                .filter(|q| q.observed_at == newest)
-                .map(|q| q.price)
-                .min();
+            })
+            .map(|quote| quote.price)
+            .min();
+        if cheapest.is_some() {
+            return cheapest;
         }
         let from = now - Duration::hours(self.config.recent_sales_window_hours);
         let mut seen_ids = std::collections::HashSet::new();

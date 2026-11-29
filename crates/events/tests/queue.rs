@@ -612,14 +612,14 @@ async fn skinport_feed_prints_are_deduplicated_pruned_and_kept_out_of_market_sal
     let retain_since = now - TimeDelta::days(40);
     assert_eq!(
         queue
-            .record_skinport_feed_sales(&[old, fresh.clone(), fresh.clone()], retain_since)
+            .record_skinport_feed_sales(730, &[old, fresh.clone(), fresh.clone()], retain_since)
             .await
             .unwrap(),
         1
     );
     assert_eq!(
         queue
-            .record_skinport_feed_sales(std::slice::from_ref(&fresh), retain_since)
+            .record_skinport_feed_sales(730, std::slice::from_ref(&fresh), retain_since)
             .await
             .unwrap(),
         0

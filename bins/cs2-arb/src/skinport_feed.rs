@@ -60,7 +60,7 @@ pub async fn run(config: &str, database: &str, seconds: Option<u64>) -> Result<(
             let retain_since = prints[0].received_at - retention;
             async move {
                 let inserted = queue
-                    .record_skinport_feed_sales(&prints, retain_since)
+                    .record_skinport_feed_sales(app_id, &prints, retain_since)
                     .await?;
                 tracing::info!(
                     app_id,

@@ -477,6 +477,7 @@ impl EventQueue {
     /// them as peg-exit evidence or treats `received_at` as a sale time.
     pub async fn record_skinport_feed_sales(
         &self,
+        app_id: u32,
         sales: &[SkinportFeedSale],
         retain_since: DateTime<Utc>,
     ) -> Result<u64> {
@@ -484,6 +485,7 @@ impl EventQueue {
         let mut inserted = 0;
         for sale in sales.iter().filter(|sale| {
             sale.platform == Platform::Skinport
+                && sale.app_id == app_id
                 && sale.price.0 > 0
                 && sale.received_at >= retain_since
         }) {
@@ -497,7 +499,8 @@ impl EventQueue {
                 .map_err(storage)?
                 .rows_affected();
         }
-        sqlx::query("DELETE FROM skinport_feed_sales WHERE received_at < ?")
+        sqlx::query("DELETE FROM skinport_feed_sales WHERE app_id = ? AND received_at < ?")
+            .bind(i64::from(app_id))
             .bind(to_millis(retain_since))
             .execute(&mut *tx)
             .await

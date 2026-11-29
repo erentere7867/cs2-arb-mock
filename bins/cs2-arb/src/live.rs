@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use cs2_arb_events::EventQueue;
 use cs2_arb_markets::{
     CsFloatClient, CsFloatConfig, CsFloatCredentials, DMarketClient, DMarketConfig,
     DMarketCredentials, NetGate, RequestGate, ResilientMarket, SkinportClient, SkinportConfig,
-    WaxpeerClient,
+    WaxpeerClient, WindowLimit,
 };
 use cs2_arb_net::{NetConfig, RateLimit, RateLimiter, TokioClock, DEFAULT_ENDPOINT};
 use cs2_arb_sim::wear::quote_bucket;
@@ -74,6 +75,7 @@ pub fn select_platforms(
     Ok(platforms)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_clients(
     source: &str,
     fees: &FeeSchedules,
@@ -81,9 +83,12 @@ fn make_clients(
     game: Game,
     instant_sale: bool,
     waxpeer_api_key: Option<String>,
+    database: &str,
     sources: &MarketSources<'_>,
 ) -> Result<MarketClients> {
     let net = NetConfig::from_toml(source)?;
+    let skinport_limit = skinport_window_limit(&net);
+    let skinport_quota_path = skinport_shared_quota_path(database);
     let gate: Arc<dyn RequestGate> = Arc::new(NetGate(Arc::new(build_limiter(&net, &platforms)?)));
     let clock = Arc::new(SystemClock);
     let mut seen = HashSet::new();
@@ -95,6 +100,9 @@ fn make_clients(
                 let mut config = SkinportConfig {
                     game,
                     tradable_only: true,
+                    shared_quota_path: skinport_quota_path.clone(),
+                    items_limit: skinport_limit,
+                    sales_history_limit: skinport_limit,
                     ..SkinportConfig::default()
                 };
                 sources.override_base_url(&mut config.base_url);
@@ -155,6 +163,53 @@ fn make_clients(
     Ok(clients)
 }
 
+fn skinport_window_limit(net: &NetConfig) -> WindowLimit {
+    let mut combined: Option<WindowLimit> = None;
+    for entry in net
+        .endpoints
+        .iter()
+        .filter(|entry| entry.platform == Platform::Skinport)
+    {
+        let limit = WindowLimit {
+            max_requests: entry.limit.capacity(),
+            window: entry.limit.window() + entry.limit.safety_margin(),
+        };
+        combined = Some(match combined {
+            None => limit,
+            Some(existing) => WindowLimit {
+                max_requests: existing.max_requests.min(limit.max_requests),
+                window: existing.window.max(limit.window),
+            },
+        });
+    }
+    combined.unwrap_or(WindowLimit::SKINPORT)
+}
+
+fn skinport_shared_quota_path(database: &str) -> Option<PathBuf> {
+    let trimmed = database.trim();
+    if trimmed.is_empty()
+        || trimmed == ":memory:"
+        || trimmed.starts_with("sqlite::memory:")
+        || trimmed.starts_with("file::memory:")
+    {
+        return None;
+    }
+    let db_path = Path::new(trimmed);
+    let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
+        match (db_path.parent(), db_path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                std::fs::canonicalize(parent)
+                    .map(|canon| canon.join(name))
+                    .unwrap_or_else(|_| db_path.to_path_buf())
+            }
+            _ => db_path.to_path_buf(),
+        }
+    });
+    let mut path = resolved.into_os_string();
+    path.push(".skinport-quota.json");
+    Some(PathBuf::from(path))
+}
+
 fn build_limiter(net: &NetConfig, platforms: &[Platform]) -> Result<RateLimiter> {
     let mut limiter = net.build_limiter(Arc::new(TokioClock))?;
     if platforms.contains(&Platform::Waxpeer)
@@ -210,6 +265,7 @@ pub async fn collect(
         game,
         instant_sale,
         waxpeer_api_key,
+        database,
         sources,
     )?;
     let queue = EventQueue::open(database).await?;
@@ -259,6 +315,11 @@ pub async fn collect(
                     Err(Error::RateLimited { .. }) => continue,
                     Err(error) => {
                         tracing::warn!(?platform, %error, "read-only listing request skipped");
+                        if *platform == Platform::Skinport
+                            && matches!(error, Error::HttpStatus { status: 403, .. })
+                        {
+                            break;
+                        }
                         continue;
                     }
                 };

@@ -41,7 +41,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::convert::{query_string, usd_f64_to_cents, validate_item_for_game};
 use crate::gate::{Endpoint, NoopGate, RequestGate};
 use crate::http::{parse_json, HttpCore};
-use crate::limiter::{LimitPolicy, SlidingWindowLimiter, WindowLimit};
+use crate::limiter::{LimitPolicy, SharedWindowLimiter, SlidingWindowLimiter, WindowLimit};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.skinport.com";
 
@@ -66,6 +66,8 @@ pub struct SkinportConfig {
     pub cache_ttl: Duration,
     /// Optional directory for the on-disk JSON mirror of the cache.
     pub cache_dir: Option<PathBuf>,
+    /// Optional lock-protected quota file shared across processes (e.g. CS2 + Rust engines).
+    pub shared_quota_path: Option<PathBuf>,
     pub items_limit: WindowLimit,
     pub sales_history_limit: WindowLimit,
     pub on_limit: LimitPolicy,
@@ -84,6 +86,7 @@ impl Default for SkinportConfig {
             base_url: DEFAULT_BASE_URL.into(),
             cache_ttl: Duration::from_secs(300),
             cache_dir: None,
+            shared_quota_path: None,
             items_limit: WindowLimit::SKINPORT,
             sales_history_limit: WindowLimit::SKINPORT,
             on_limit: LimitPolicy::Reject,
@@ -341,6 +344,8 @@ pub struct SkinportClient {
     config: SkinportConfig,
     http: HttpCore,
     limiter: SlidingWindowLimiter,
+    shared_limiter: Option<SharedWindowLimiter>,
+    forbidden_until: std::sync::Mutex<Option<DateTime<Utc>>>,
     items: EndpointState<ItemsByName>,
     sales: EndpointState<SalesByName>,
 }
@@ -371,19 +376,27 @@ impl SkinportClient {
         clock: Arc<dyn Clock>,
     ) -> Result<Self> {
         fees.validate()?;
+        let combined_limit = WindowLimit {
+            max_requests: config
+                .items_limit
+                .max_requests
+                .min(config.sales_history_limit.max_requests),
+            window: config
+                .items_limit
+                .window
+                .max(config.sales_history_limit.window),
+        };
+        let shared_limiter = config
+            .shared_quota_path
+            .clone()
+            .map(|path| SharedWindowLimiter::new(path, combined_limit, clock.clone()))
+            .transpose()?;
         let http = HttpCore::new(&config.base_url, config.request_timeout, gate, clock)?;
         Ok(Self {
             fees,
-            limiter: SlidingWindowLimiter::new(WindowLimit {
-                max_requests: config
-                    .items_limit
-                    .max_requests
-                    .min(config.sales_history_limit.max_requests),
-                window: config
-                    .items_limit
-                    .window
-                    .max(config.sales_history_limit.window),
-            })?,
+            limiter: SlidingWindowLimiter::new(combined_limit)?,
+            shared_limiter,
+            forbidden_until: std::sync::Mutex::new(None),
             items: EndpointState::new(ITEMS_ENDPOINT, &config),
             sales: EndpointState::new(SALES_HISTORY_ENDPOINT, &config),
             http,
@@ -429,10 +442,22 @@ impl SkinportClient {
         if let Some(hit) = state.cache.get_fresh(key) {
             return Ok(hit);
         }
+        if self.is_forbidden() {
+            return Err(Error::HttpStatus {
+                endpoint: state.endpoint.name,
+                status: 403,
+            });
+        }
         // Single-flight: concurrent misses on one endpoint share a single upstream request.
         let _guard = state.fetch_lock.lock().await;
         if let Some(hit) = state.cache.get_fresh(key) {
             return Ok(hit);
+        }
+        if self.is_forbidden() {
+            return Err(Error::HttpStatus {
+                endpoint: state.endpoint.name,
+                status: 403,
+            });
         }
         if state.cache.get_any(key).is_none() {
             if let Some(hit) = self.load_from_disk(state, key, parse).await {
@@ -445,6 +470,11 @@ impl SkinportClient {
         if let Err(err) = self.limiter.acquire(self.config.on_limit).await {
             return self.stale_or(state, key, err);
         }
+        if let Some(shared) = &self.shared_limiter {
+            if let Err(err) = shared.acquire(self.config.on_limit).await {
+                return self.stale_or(state, key, err);
+            }
+        }
         let mut headers = HeaderMap::new();
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("br"));
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
@@ -452,7 +482,14 @@ impl SkinportClient {
             Ok(body) => body,
             Err(err @ Error::RateLimited { retry_after }) => {
                 self.limiter.penalize(retry_after);
+                if let Some(shared) = &self.shared_limiter {
+                    shared.penalize(retry_after).await;
+                }
                 return self.stale_or(state, key, err);
+            }
+            Err(err @ Error::HttpStatus { status: 403, .. }) => {
+                self.mark_forbidden();
+                return Err(err);
             }
             Err(err) => return Err(err),
         };
@@ -460,6 +497,33 @@ impl SkinportClient {
         let fetched_at = self.http.clock().now();
         state.cache.store_disk(key, fetched_at, &body).await;
         Ok(state.cache.insert(key, value, fetched_at, Duration::ZERO))
+    }
+
+    fn is_forbidden(&self) -> bool {
+        let mut guard = self
+            .forbidden_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(until) = *guard else {
+            return false;
+        };
+        if self.http.clock().now() < until {
+            return true;
+        }
+        *guard = None;
+        false
+    }
+
+    fn mark_forbidden(&self) {
+        let cooldown = self.config.cache_ttl.max(Duration::from_secs(300));
+        let delta =
+            chrono::Duration::from_std(cooldown).unwrap_or_else(|_| chrono::Duration::seconds(300));
+        let until = self.http.clock().now() + delta;
+        let mut guard = self
+            .forbidden_until
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(guard.map_or(until, |existing| existing.max(until)));
     }
 
     async fn load_from_disk<T: Clone>(

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use cs2_arb_backtest::{integrated::MarketDepth, Secrets};
 use cs2_arb_core::{
     BuyOrder, EmptyListingPoll, Error, FeeSchedules, Game, ItemId, Listing, MarketClient,
-    MarketEvent, Platform, PriceSnapshot, Result, SystemClock,
+    MarketEvent, Platform, PriceSnapshot, Result, Sale, SystemClock,
 };
 use cs2_arb_events::queue::MarketHistory;
 use cs2_arb_events::EventQueue;
@@ -230,6 +230,20 @@ pub async fn collect(
     let mut empty_listing_polls = Vec::new();
     let mut depth = MarketDepth::default();
     let started_at = Utc::now();
+    // DMarket prints already in events.db are not fetched again: each poll asks only for
+    // prints newer than the latest stored one, and the stored tape is merged back in below.
+    let incremental =
+        |platform| polls_sales_incrementally(platform, history_retention, sales_lookback);
+    let mut stored_sales = queue
+        .load_market_history(game, started_at - sales_lookback, started_at)
+        .await?
+        .sales;
+    stored_sales.retain(|sale| {
+        incremental(sale.platform)
+            && seen.contains(&sale.item)
+            && clients.iter().any(|(active, _)| *active == sale.platform)
+    });
+    let mut latest_sales = latest_sale_times(&stored_sales);
     for sample in 0..samples {
         if sample > 0 {
             tokio::time::sleep(Duration::from_secs(interval_seconds)).await;
@@ -248,8 +262,14 @@ pub async fn collect(
                         continue;
                     }
                 };
-                match client.recent_sales(item, since).await {
-                    Ok(sales) => depth.add_sales(sales),
+                let item_since = incremental_since(&latest_sales, *platform, item, since);
+                match client.recent_sales(item, item_since).await {
+                    Ok(sales) => {
+                        if incremental(*platform) {
+                            note_latest_sales(&mut latest_sales, &sales);
+                        }
+                        depth.add_sales(sales);
+                    }
                     Err(Error::RateLimited { .. }) => {}
                     Err(error) => {
                         tracing::warn!(?platform, %error, "read-only sales request skipped")
@@ -336,6 +356,16 @@ pub async fn collect(
             "no usable quotes from the selected read-only markets".into(),
         ));
     }
+    let fetched: HashSet<_> = depth
+        .sales()
+        .iter()
+        .map(|sale| (sale.platform, sale.id.clone()))
+        .collect();
+    depth.add_sales(
+        stored_sales
+            .into_iter()
+            .filter(|sale| !fetched.contains(&(sale.platform, sale.id.clone()))),
+    );
     let mut history = queue
         .load_market_history(game, retain_since, Utc::now())
         .await?;
@@ -360,6 +390,48 @@ pub async fn collect(
         },
         history,
     ))
+}
+
+/// Only DMarket pages its sales tape, and the stored tape stands in for a full fetch only
+/// when retention covers the whole lookback.
+fn polls_sales_incrementally(
+    platform: Platform,
+    retention: TimeDelta,
+    lookback: TimeDelta,
+) -> bool {
+    platform == Platform::DMarket && retention >= lookback
+}
+
+/// Prints can be published slightly out of order, so incremental polls re-read this much
+/// before the latest stored sale. Duplicates are dropped by sale id.
+const SALES_POLL_OVERLAP: TimeDelta = TimeDelta::hours(1);
+
+fn latest_sale_times(sales: &[Sale]) -> HashMap<(Platform, ItemId), DateTime<Utc>> {
+    let mut latest = HashMap::new();
+    note_latest_sales(&mut latest, sales);
+    latest
+}
+
+fn note_latest_sales(latest: &mut HashMap<(Platform, ItemId), DateTime<Utc>>, sales: &[Sale]) {
+    for sale in sales {
+        let entry = latest
+            .entry((sale.platform, sale.item.clone()))
+            .or_insert(sale.sold_at);
+        *entry = (*entry).max(sale.sold_at);
+    }
+}
+
+fn incremental_since(
+    latest: &HashMap<(Platform, ItemId), DateTime<Utc>>,
+    platform: Platform,
+    item: &ItemId,
+    lookback_floor: DateTime<Utc>,
+) -> DateTime<Utc> {
+    latest
+        .get(&(platform, item.clone()))
+        .map_or(lookback_floor, |at| {
+            (*at - SALES_POLL_OVERLAP).max(lookback_floor)
+        })
 }
 
 fn record_bid_poll(
@@ -440,6 +512,66 @@ mod tests {
         assert!(polls_bids(Platform::Waxpeer, true, true));
         assert!(polls_bids(Platform::Waxpeer, false, false));
         assert!(polls_bids(Platform::DMarket, true, false));
+    }
+
+    #[test]
+    fn sales_polls_start_from_the_latest_stored_print() {
+        use chrono::TimeZone;
+        use cs2_arb_core::{Money, WearTier};
+        let at = |h| Utc.with_ymd_and_hms(2026, 11, 29, h, 0, 0).unwrap();
+        let item = ItemId {
+            market_hash_name: "Alien Red".into(),
+            wear_tier: WearTier::NotApplicable,
+        };
+        let sale = |id: &str, sold_at| Sale {
+            id: id.into(),
+            platform: Platform::DMarket,
+            item: item.clone(),
+            price: Money(11_800),
+            float_value: None,
+            sold_at,
+            verified: true,
+        };
+        let mut latest = latest_sale_times(&[sale("a", at(3)), sale("b", at(6))]);
+        let floor = at(0);
+        assert_eq!(
+            incremental_since(&latest, Platform::DMarket, &item, floor),
+            at(5)
+        );
+        assert_eq!(
+            incremental_since(&latest, Platform::CsFloat, &item, floor),
+            floor
+        );
+        assert_eq!(
+            incremental_since(&latest, Platform::DMarket, &item, at(10)),
+            at(10)
+        );
+        note_latest_sales(&mut latest, &[sale("c", at(9))]);
+        let days = TimeDelta::days;
+        assert!(polls_sales_incrementally(
+            Platform::DMarket,
+            days(40),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::DMarket,
+            days(30),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::CsFloat,
+            days(40),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::Skinport,
+            days(40),
+            days(37)
+        ));
+        assert_eq!(
+            incremental_since(&latest, Platform::DMarket, &item, floor),
+            at(8)
+        );
     }
     use super::*;
 

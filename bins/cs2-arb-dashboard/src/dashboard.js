@@ -94,8 +94,13 @@ function marketplaceUrl(game, venue, item, listingId = "") {
       if (slug) return "https://waxpeer.com/" + (rust ? "rust/" : "") + slug + "/item";
       break;
     }
-    case "skinport":
-      return "https://skinport.com/" + (rust ? "rust/" : "") + "market?search=" + name;
+    case "skinport": {
+      const spelling = item.replace(/[★™]/g, "");
+      if (!/^[\x20-\x7e]+$/.test(spelling)) break;
+      const slug = spelling.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      if (slug) return "https://skinport.com/" + (rust ? "rust/" : "") + "item/" + slug;
+      break;
+    }
   }
   return "https://steamcommunity.com/market/listings/" + (rust ? "252490" : "730") + "/" + name;
 }

@@ -45,12 +45,19 @@ test("builds per-game item searches and Steam fallback URLs", () => {
   const encoded = "AK-47%20%7C%20Redline%20(Field-Tested)";
   assert.equal(marketplaceUrl("cs2", "DMarket", item),
     "https://dmarket.com/ingame-items/item-list/csgo-skins?title=" + encoded);
-  assert.equal(marketplaceUrl("cs2", "Skinport", item), "https://skinport.com/market?search=" + encoded);
-  assert.equal(marketplaceUrl("rust", "Skinport", "Alien Red"), "https://skinport.com/rust/market?search=Alien%20Red");
+  assert.equal(marketplaceUrl("cs2", "Skinport", item), "https://skinport.com/item/ak-47-redline-field-tested");
+  assert.equal(marketplaceUrl("rust", "Skinport", "Alien Red"), "https://skinport.com/rust/item/alien-red");
   assert.equal(marketplaceUrl("cs2", "Waxpeer", item), "https://waxpeer.com/ak-47-redline-field-tested/item");
   assert.equal(marketplaceUrl("rust", "Waxpeer", "Alien Red"), "https://waxpeer.com/rust/alien-red/item");
   assert.equal(marketplaceUrl("cs2", "other", item), "https://steamcommunity.com/market/listings/730/" + encoded);
   assert.equal(marketplaceUrl("rust", "CSFloat", "Alien Red"), "https://steamcommunity.com/market/listings/252490/Alien%20Red");
+});
+
+test("builds Skinport item slugs and falls back for unverified spellings", () => {
+  assert.equal(marketplaceUrl("cs2", "Skinport", "StatTrak™ M4A1-S | Chantico's Fire (Field-Tested)"),
+    "https://skinport.com/item/stattrak-m4a1-s-chantico-s-fire-field-tested");
+  assert.equal(marketplaceUrl("cs2", "Skinport", "Café"),
+    "https://steamcommunity.com/market/listings/730/Caf%C3%A9");
 });
 
 test("rejects non-web URLs, unapproved hosts and disguised destinations", () => {
@@ -78,7 +85,7 @@ test("renders markup-like item names as literal text and supports legacy report 
   assert.equal(url.hash, "");
 
   const [[trade]] = linkItemRows("cs2", ["Item", "Buy", "Sell"], [["Redline", "Skinport", "CsFloat"]]);
-  assert.equal(trade.href, "https://skinport.com/market?search=Redline");
+  assert.equal(trade.href, "https://skinport.com/item/redline");
   const [[, bid]] = linkItemRows("rust", ["Platform", "Item", "Bid"], [["Waxpeer", "Alien Red", "$9"]]);
   assert.equal(bid.href, "https://waxpeer.com/rust/alien-red/item");
 });

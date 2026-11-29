@@ -184,6 +184,7 @@ pub async fn collect(
     branch_update_window_hours: Option<i64>,
     game: Game,
     instant_sale: bool,
+    peg_dmarket: bool,
     sales_lookback_days: i64,
     max_listing_age: TimeDelta,
     history_retention: TimeDelta,
@@ -254,7 +255,9 @@ pub async fn collect(
                         tracing::warn!(?platform, %error, "read-only sales request skipped")
                     }
                 }
-                if polls_bids(*platform, instant_sale, waxpeer_has_key) {
+                if polls_bids(*platform, instant_sale, waxpeer_has_key)
+                    || (*platform == Platform::DMarket && peg_dmarket)
+                {
                     match client.poll_buy_orders(item).await {
                         Ok((orders, observed_at)) => {
                             record_bid_poll(

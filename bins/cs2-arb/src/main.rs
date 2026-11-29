@@ -360,6 +360,10 @@ async fn run(
                     settings.dip.branch_update_window_hours,
                     game,
                     settings.relist.instant_sale,
+                    settings
+                        .peg_bid
+                        .allowed_platforms
+                        .contains(&Platform::DMarket),
                     settings.live_sales_lookback_days(),
                     settings.simulation.build()?.max_listing_age,
                     settings.market_history.retention()?,

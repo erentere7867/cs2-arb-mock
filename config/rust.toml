@@ -13,6 +13,33 @@ item_underperformance_pct = 5.0 # Maximum 24h shortfall vs. the broad index, in 
 # instead of failing closed. Downtrends still block; those trades are tagged "warm-up".
 trade_without_history = true
 
+[dip]
+# Same robust baseline as the CS2 profile. Rust quotes only reach back to when recording
+# started, but DMarket's verified sales go back weeks, so they seed the baseline too.
+baseline = "robust_log"
+baseline_from_sales = true
+lookback_days = 30
+k_sigma = 2.0
+volume_multiplier = 1.5
+max_drop_pct = 30.0
+stop_loss_pct = 25.0
+max_hold_days = 21
+require_verified_sales = true
+
+# Rust has no watched branch; Facepunch ships its monthly update with the forced wipe on the
+# first Thursday of the month at 19:00 UK time (18:00 UTC in summer). Steam announcements for
+# the 2024-2026 monthly updates were posted between 16:30 and 18:50 UTC on those Thursdays
+# (ISteamNews/GetNewsForApp, appid 252490). The 72 h length is an assumption.
+[dip.monthly_update]
+open_utc_hour = 18
+window_hours = 72
+
+# DMarket targets are buy orders that "complete automatically" once a matching item goes on
+# sale at or below them (https://dmarket.com/faq, "Targets"), so a verified DMarket print at
+# or below a resting mock target is fill evidence. Waxpeer has no sales feed to fill against.
+[peg_bid]
+allowed_platforms = ["dmarket"]
+
 [relist]
 cross_venue = true
 

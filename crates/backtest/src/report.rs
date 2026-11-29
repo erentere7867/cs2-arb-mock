@@ -1,13 +1,140 @@
 //! Performance report produced by a backtest, rendered as JSON or Markdown.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
-use cs2_arb_core::{Error, FloatBucket, ItemId, Money, Platform, Result, TradeFees};
+use cs2_arb_core::{
+    Error, FloatBucket, ItemId, Money, Order, OrderSide, Platform, Result, TradeFees,
+};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_DISCLAIMER: &str = "Mock simulation only. Results come from replaying \
 recorded or synthetic snapshots through an in-process fill model; no real orders were placed.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionAction {
+    Buy,
+    Bid,
+    Relist,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuyDecisionStatus {
+    Filled,
+    Rejected,
+    Pending,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemDecision {
+    pub action: DecisionAction,
+    pub platform: Platform,
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<BuyDecisionStatus>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub listing_ids: BTreeSet<String>,
+}
+
+type DecisionKey = (Platform, String, Option<BuyDecisionStatus>);
+
+#[derive(Default)]
+pub struct ItemDecisions(HashMap<DecisionKey, BTreeSet<String>>);
+
+impl ItemDecisions {
+    pub fn record(
+        &mut self,
+        platform: Platform,
+        item: &ItemId,
+        listing_ids: impl IntoIterator<Item = String>,
+    ) {
+        self.record_with_status(platform, item, None, listing_ids);
+    }
+
+    pub(crate) fn record_buy(
+        &mut self,
+        order: &Order,
+        status: BuyDecisionStatus,
+        listing_ids: impl IntoIterator<Item = String>,
+    ) {
+        if order.side == OrderSide::Buy {
+            self.record_with_status(order.platform, &order.item, Some(status), listing_ids);
+        }
+    }
+
+    fn record_with_status(
+        &mut self,
+        platform: Platform,
+        item: &ItemId,
+        status: Option<BuyDecisionStatus>,
+        listing_ids: impl IntoIterator<Item = String>,
+    ) {
+        self.0
+            .entry((platform, item.market_hash_name.clone(), status))
+            .or_default()
+            .extend(listing_ids);
+    }
+
+    pub fn into_rows(self, action: DecisionAction) -> Vec<ItemDecision> {
+        let mut rows: Vec<_> = self
+            .0
+            .into_iter()
+            .map(|((platform, item, status), listing_ids)| ItemDecision {
+                action,
+                platform,
+                item,
+                status,
+                listing_ids,
+            })
+            .collect();
+        rows.sort_unstable_by(|a, b| {
+            (platform_name(a.platform), &a.item, a.status).cmp(&(
+                platform_name(b.platform),
+                &b.item,
+                b.status,
+            ))
+        });
+        rows
+    }
+}
+
+pub fn write_item_decisions(out: &mut String, heading: &str, rows: &[ItemDecision]) {
+    if rows.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{heading}\n");
+    let _ = writeln!(out, "| Action | Platform | Item | Listing ID | Status |");
+    let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+    for row in rows {
+        let action = match row.action {
+            DecisionAction::Buy => "Buy",
+            DecisionAction::Bid => "Bid",
+            DecisionAction::Relist => "Relist",
+        };
+        let status = match row.status {
+            Some(BuyDecisionStatus::Filled) => "Filled",
+            Some(BuyDecisionStatus::Rejected) => "Rejected",
+            Some(BuyDecisionStatus::Pending) => "Pending",
+            None => "",
+        };
+        let platform = platform_name(row.platform);
+        let item = escape_md_cell(&row.item);
+        if row.listing_ids.is_empty() {
+            let _ = writeln!(out, "| {action} | {platform} | {item} | | {status} |");
+        }
+        for id in &row.listing_ids {
+            let id = escape_md_cell(id);
+            let _ = writeln!(out, "| {action} | {platform} | {item} | {id} | {status} |");
+        }
+    }
+}
+
+pub fn escape_md_cell(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").replace('|', "\\|")
+}
 
 /// One closed round trip (a purchased lot, or part of one, that was later sold).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +246,8 @@ pub struct PerformanceReport {
     pub strategies: Vec<StrategyStats>,
     /// Closed trades in close order.
     pub trades: Vec<TradeRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_decisions: Vec<ItemDecision>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub venue_balances: std::collections::BTreeMap<String, Vec<cs2_arb_sim::venues::VenueBalance>>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -252,6 +381,7 @@ impl PerformanceReport {
             out.push('\n');
         }
 
+        write_item_decisions(&mut out, "## Mock Buy Decisions", &self.item_decisions);
         let _ = writeln!(out, "\n## Trades\n");
         if self.trades.is_empty() {
             let _ = writeln!(out, "No closed trades.");
@@ -270,7 +400,7 @@ impl PerformanceReport {
                     "| {}{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                     t.strategy,
                     if t.regime_bypassed { " (warm-up)" } else { "" },
-                    t.item.market_hash_name.replace('|', "\\|"),
+                    escape_md_cell(&t.item.market_hash_name),
                     t.quantity,
                     platform_name(t.buy_platform),
                     platform_name(t.sell_platform),

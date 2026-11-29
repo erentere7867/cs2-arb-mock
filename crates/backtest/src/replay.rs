@@ -11,7 +11,8 @@ use cs2_arb_core::{
 
 use crate::fill::{FillModel, FillOutcome, SnapshotFillModel};
 use crate::report::{
-    PerformanceReport, ReplayWindow, StrategyStats, TradeRecord, REPORT_DISCLAIMER,
+    BuyDecisionStatus, DecisionAction, ItemDecisions, PerformanceReport, ReplayWindow,
+    StrategyStats, TradeRecord, REPORT_DISCLAIMER,
 };
 use crate::strategies::{DipStrategy, SpreadStrategy};
 
@@ -321,6 +322,7 @@ impl<F: FillModel> Backtester<F> {
         events.sort_by_key(event_time);
 
         let mut books: Vec<Book> = strategies.iter().map(|_| Book::default()).collect();
+        let mut buys = ItemDecisions::default();
         let mut latest: HashMap<QuoteKey, PriceSnapshot> = HashMap::new();
         let mut steps = 0u32;
         let mut delivered = 0usize;
@@ -370,11 +372,12 @@ impl<F: FillModel> Backtester<F> {
                 for order in book.pending.remove(&now).into_iter().flatten() {
                     if let Some(reason) = strategy.delayed_execution_rejection(&order, &view) {
                         book.rejected += 1;
+                        buys.record_buy(&order, BuyDecisionStatus::Rejected, []);
                         tracing::debug!(strategy = strategy.name(), order = %order.id, %reason, "simulated order rejected");
                         strategy.on_reject(&order, reason);
                         continue;
                     }
-                    self.book_execution(strategy.as_mut(), book, &order, &view)?;
+                    self.book_execution(strategy.as_mut(), book, &order, &view, &mut buys)?;
                 }
                 if !market_tick {
                     continue;
@@ -393,6 +396,7 @@ impl<F: FillModel> Backtester<F> {
                             && pending.float_bucket == order.float_bucket
                     }) {
                         book.rejected += 1;
+                        buys.record_buy(&order, BuyDecisionStatus::Rejected, []);
                         strategy.on_reject(&order, "another order for this item is pending");
                         continue;
                     }
@@ -403,7 +407,7 @@ impl<F: FillModel> Backtester<F> {
                             times.insert(at);
                         }
                     } else {
-                        self.book_execution(strategy.as_mut(), book, &order, &view)?;
+                        self.book_execution(strategy.as_mut(), book, &order, &view, &mut buys)?;
                     }
                 }
             }
@@ -423,7 +427,7 @@ impl<F: FillModel> Backtester<F> {
             events_delivered: delivered as u32,
             events_total: events.len() as u32,
         };
-        self.build_report(window, strategies, &books, &latest)
+        self.build_report(window, strategies, &books, &latest, buys)
     }
 
     fn book_execution(
@@ -432,16 +436,25 @@ impl<F: FillModel> Backtester<F> {
         book: &mut Book,
         order: &Order,
         view: &MarketView<'_>,
+        buys: &mut ItemDecisions,
     ) -> Result<()> {
         match self.execute(strategy.name(), book, order, view.latest, view.now)? {
             Ok(fill) => {
                 self.fill_model.after_fill(strategy.name(), view, &fill)?;
+                if order.side == OrderSide::Buy {
+                    buys.record_buy(
+                        order,
+                        BuyDecisionStatus::Filled,
+                        self.fill_model.filled_listing_ids(strategy.name(), &fill),
+                    );
+                }
                 book.filled += 1;
                 tracing::debug!(strategy = strategy.name(), order = %order.id, side = ?order.side, price = fill.unit_price.0, "simulated fill");
                 strategy.on_fill(&fill);
             }
             Err(reason) => {
                 book.rejected += 1;
+                buys.record_buy(order, BuyDecisionStatus::Rejected, []);
                 tracing::debug!(strategy = strategy.name(), order = %order.id, %reason, "simulated order rejected");
                 strategy.on_reject(order, &reason);
             }
@@ -689,6 +702,7 @@ impl<F: FillModel> Backtester<F> {
         strategies: &[Box<dyn StrategyAdapter + '_>],
         books: &[Book],
         latest: &HashMap<QuoteKey, PriceSnapshot>,
+        mut buys: ItemDecisions,
     ) -> Result<PerformanceReport> {
         let mut per_strategy = Vec::with_capacity(books.len());
         let mut all_trades: Vec<TradeRecord> = Vec::new();
@@ -709,6 +723,9 @@ impl<F: FillModel> Backtester<F> {
                 .try_fold(Money(0), |acc, l| acc.checked_add(l.position.cost_basis))?;
             let open = book.lots.len() as u32;
             let book_pending = book.pending.values().map(Vec::len).sum::<usize>() as u32;
+            for order in book.pending.values().flatten() {
+                buys.record_buy(order, BuyDecisionStatus::Pending, []);
+            }
             per_strategy.push(stats(
                 strategy.name(),
                 &book.trades,
@@ -750,6 +767,7 @@ impl<F: FillModel> Backtester<F> {
             totals,
             strategies: per_strategy,
             trades: all_trades,
+            item_decisions: buys.into_rows(DecisionAction::Buy),
             unverified_platform_assumptions: Vec::new(),
             transfer_fees_paid: strategies
                 .iter()
@@ -1171,6 +1189,17 @@ mod tests {
         assert_eq!(report.strategies[0].orders_pending, 1);
         assert!(report.to_markdown().contains("| Orders pending | 1 | 1 |"));
         assert_eq!(report.totals.open_positions, 1);
+        assert_eq!(
+            report
+                .item_decisions
+                .iter()
+                .map(|row| row.status)
+                .collect::<Vec<_>>(),
+            [
+                Some(BuyDecisionStatus::Filled),
+                Some(BuyDecisionStatus::Pending)
+            ]
+        );
     }
 
     #[test]
@@ -1631,6 +1660,14 @@ mod tests {
             assert_eq!(report.totals.orders_pending, 0);
             assert_eq!(report.totals.orders_filled, u32::from(allowed));
             assert_eq!(report.totals.orders_rejected, u32::from(!allowed));
+            assert_eq!(
+                report.item_decisions[0].status,
+                Some(if allowed {
+                    BuyDecisionStatus::Filled
+                } else {
+                    BuyDecisionStatus::Rejected
+                })
+            );
         }
     }
 
@@ -1834,7 +1871,23 @@ mod tests {
             (snap(Platform::DMarket, 7, 1130), 2, 140),
         ];
         let snapshots = rows.clone().map(|(quote, _, _)| quote);
-        let depth = depth_with_snapshots(&rows);
+        let mut depth = depth_with_snapshots(&rows);
+        let entry = &snapshots[0];
+        depth.replace_listings(
+            entry.observed_at,
+            entry.platform,
+            entry.item.clone(),
+            vec![cs2_arb_core::Listing {
+                id: "csfloat:123456789".into(),
+                platform: entry.platform,
+                item: entry.item.clone(),
+                price: entry.price,
+                quantity: 2,
+                float_value: Some(0.18),
+                observed_at: entry.observed_at,
+                trade_locked_until: None,
+            }],
+        );
         let strategies = || -> Vec<Box<dyn StrategyAdapter>> {
             vec![Box::new(SpreadAdapter::new(SpreadConfig {
                 annual_opportunity_rate_pct: 0.0,
@@ -1851,6 +1904,11 @@ mod tests {
         )
         .run(SimulationMode, &snapshots, &[], &mut strategies())
         .unwrap();
+        assert!(snapshot.item_decisions[0].listing_ids.is_empty());
+        assert_eq!(
+            cli.item_decisions[0].listing_ids,
+            BTreeSet::from(["csfloat:123456789".into()])
+        );
         for report in [snapshot, cli] {
             assert_eq!(report.trades.len(), 1);
             let trade = &report.trades[0];
@@ -2145,6 +2203,11 @@ mod tests {
         assert!(s.rejects[1].contains("stale"));
         assert!(s.rejects[2].contains("not marketable"));
         assert!(s.rejects[3].contains("zero quantity"));
+        assert_eq!(report.item_decisions.len(), 2);
+        assert!(report
+            .item_decisions
+            .iter()
+            .all(|row| row.status == Some(BuyDecisionStatus::Rejected)));
         assert_eq!(report.totals.orders_filled, 0);
         assert_eq!(report.totals.trade_count, 0);
         assert_eq!(report.totals.max_drawdown, Money(0));

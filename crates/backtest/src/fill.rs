@@ -78,6 +78,10 @@ pub trait FillModel {
         Ok(())
     }
 
+    fn filled_listing_ids(&self, _strategy: &str, _fill: &Fill) -> Vec<String> {
+        Vec::new()
+    }
+
     fn fill_for(
         &self,
         _strategy: &str,

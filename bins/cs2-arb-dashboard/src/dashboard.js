@@ -51,6 +51,8 @@ function table(headers, rows) {
       if (Array.isArray(cell)) {
         td.textContent = cell[0];
         td.className = cell[1];
+      } else if (cell instanceof HTMLElement) {
+        td.append(cell);
       } else {
         td.textContent = cell;
       }
@@ -58,6 +60,82 @@ function table(headers, rows) {
   });
   flow.append(t);
   return flow;
+}
+
+const marketHosts = new Set(["csfloat.com", "dmarket.com", "waxpeer.com", "skinport.com", "steamcommunity.com"]);
+function safeMarketUrl(value) {
+  try {
+    const url = new URL(value);
+    if (["http:", "https:"].includes(url.protocol) && marketHosts.has(url.hostname)
+        && !url.username && !url.password && !url.port) return url.href;
+  } catch {
+    return null;
+  }
+  return null;
+}
+function marketplaceUrl(game, venue, item, listingId = "") {
+  if (!item || !["cs2", "rust"].includes(game)) return null;
+  const rust = game === "rust";
+  const name = encodeURIComponent(item);
+  switch (venue?.toLowerCase()) {
+    case "csfloat": {
+      const id = /^csfloat:(\d+)$/.exec(listingId)?.[1];
+      if (id && !rust) return "https://csfloat.com/item/" + id;
+      if (!rust) return "https://csfloat.com/search?market_hash_name=" + name;
+      break;
+    }
+    case "dmarket": {
+      const id = /^dmarket:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(listingId)?.[1];
+      const base = "https://dmarket.com/ingame-items/item-list/" + (rust ? "rust-skins" : "csgo-skins");
+      return base + (id ? "?userOfferId=" + id : "?title=" + name);
+    }
+    case "waxpeer": {
+      const slug = item.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      if (slug) return "https://waxpeer.com/" + (rust ? "rust/" : "") + slug + "/item";
+      break;
+    }
+    case "skinport": {
+      const spelling = item.replace(/[★™]/g, "");
+      if (!/^[\x20-\x7e]+$/.test(spelling)) break;
+      const slug = spelling.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      if (slug) return "https://skinport.com/" + (rust ? "rust/" : "") + "item/" + slug;
+      break;
+    }
+  }
+  return "https://steamcommunity.com/market/listings/" + (rust ? "252490" : "730") + "/" + name;
+}
+function itemLink(game, venue, item, listingId) {
+  const href = safeMarketUrl(marketplaceUrl(game, venue, item, listingId));
+  if (!href) return item;
+  const link = el("a", item);
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+function linkItemRows(game, headers, rows) {
+  const item = headers.indexOf("Item");
+  const platform = headers.includes("Platform") ? headers.indexOf("Platform") : headers.indexOf("Buy");
+  const listing = headers.indexOf("Listing ID");
+  if (item === -1 || platform === -1) return rows;
+  return rows.map(row => row.map((cell, i) => i === item
+    ? itemLink(game, row[platform], cell, row[listing])
+    : cell));
+}
+const decisionHeaders = ["Action", "Platform", "Item", "Status", "Listing ID"];
+function decisionRows(latest) {
+  return latest?.item_decisions?.flatMap(({ headers, rows }) => {
+    const columns = decisionHeaders.map(header => headers.indexOf(header));
+    return rows.map(row => columns.map(index => row[index] ?? ""));
+  }) ?? [];
+}
+function decisionPanel(game, latest) {
+  const decisions = decisionRows(latest);
+  if (!decisions.length) return null;
+  const node = panel("Mock item decisions", "Buy, bid and relist selections from the latest completed batch. Links open marketplace pages in a new tab.", true);
+  const rows = linkItemRows(game, decisionHeaders, decisions);
+  node.append(table(decisionHeaders.slice(0, 4), rows.map(row => row.slice(0, 4))));
+  return node;
 }
 
 function chart(panel, history) {
@@ -179,10 +257,10 @@ function pegStats(latest) {
   node.append(table(["Metric", "Value"], metrics));
   return node;
 }
-function pegDetails(title, detail, empty) {
+function pegDetails(game, title, detail, empty) {
   const node = panel(title, "Mock positions as of the latest completed batch.", true);
   if (detail?.rows.length) {
-    node.append(table(detail.headers, detail.rows));
+    node.append(table(detail.headers, linkItemRows(game, detail.headers, detail.rows)));
   } else {
     node.append(el("p", detail ? empty : "No detail available for this batch.", "hint"));
   }
@@ -207,7 +285,7 @@ function watcherStats(watcher) {
   return node;
 }
 
-function renderReport(markdown) {
+function renderReport(game, markdown) {
   const output = el("div", null, "report");
   if (!markdown) {
     output.append(el("p", "No report available.", "hint"));
@@ -225,7 +303,7 @@ function renderReport(markdown) {
       const rows = [];
       while (i < lines.length && lines[i].startsWith("|")) rows.push(cells(lines[i++]));
       i--;
-      output.append(table(headers, rows));
+      output.append(table(headers, linkItemRows(game, headers, rows)));
       continue;
     }
     const heading = /^(#{1,6}) (.+)$/.exec(line);
@@ -244,6 +322,20 @@ let selected = "cs2";
 let data;
 let renderedReport;
 
+function replaceGrid(container, grid) {
+  const previous = container.querySelector(".grid");
+  const focused = document.activeElement;
+  const matches = link => link.href === focused.href
+    && link.closest("section").firstElementChild.textContent === focused.closest("section").firstElementChild.textContent
+    && link.closest("tr").textContent === focused.closest("tr").textContent;
+  const index = focused?.matches("a") && previous?.contains(focused)
+    ? Array.from(previous.querySelectorAll("a")).filter(matches).indexOf(focused) : -1;
+  const replacement = index < 0 ? null : Array.from(grid.querySelectorAll("a")).filter(matches)[index];
+  previous?.remove();
+  container.prepend(grid);
+  replacement?.focus({ preventScroll: true });
+}
+
 function render() {
   if (!data) return;
   const game = data.games.find(game => game.id === selected);
@@ -251,14 +343,16 @@ function render() {
   const grid = el("div", null, "grid");
   const trend = panel("Recent batch trend", "Each point is one independent batch. Do not sum batches as a portfolio.");
   chart(trend, reports.history);
-  grid.append(overview(reports), trend, batchStatus(reports), marketHealth(game), pegStats(reports.latest));
+  grid.append(overview(reports), trend);
+  const decisions = decisionPanel(selected, reports.latest);
+  if (decisions) grid.append(decisions);
+  grid.append(batchStatus(reports), marketHealth(game), pegStats(reports.latest));
   if (selected === "cs2") grid.append(watcherStats(data.watcher));
   grid.append(
-    pegDetails("Active mock bids", reports.latest?.active_bids, "No active mock bids."),
-    pegDetails("Locked inventory", reports.latest?.locked_inventory, "No locked inventory.")
+    pegDetails(selected, "Active mock bids", reports.latest?.active_bids, "No active mock bids."),
+    pegDetails(selected, "Locked inventory", reports.latest?.locked_inventory, "No locked inventory.")
   );
-  dashboard.querySelector(".grid")?.remove();
-  dashboard.prepend(grid);
+  replaceGrid(dashboard, grid);
 
   const reportKey = selected + ":" + (reports.history[0]?.at ?? "") + ":" + Boolean(reports.latest);
   if (reportKey !== renderedReport) {
@@ -267,7 +361,7 @@ function render() {
     const id = selected;
     details.open = savedOpen[id];
     details.addEventListener("toggle", () => { savedOpen[id] = details.open; });
-    details.append(el("summary", "Latest batch report"), renderReport(reports.latest?.markdown));
+    details.append(el("summary", "Latest batch report"), renderReport(id, reports.latest?.markdown));
     dashboard.append(details);
     renderedReport = reportKey;
   }

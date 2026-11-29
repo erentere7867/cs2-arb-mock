@@ -230,14 +230,18 @@ pub async fn collect(
     let mut empty_listing_polls = Vec::new();
     let mut depth = MarketDepth::default();
     let started_at = Utc::now();
-    // Sales already in events.db are not fetched again: each poll asks only for prints
-    // newer than the latest stored one, and the stored tape is merged back in below.
+    // DMarket prints already in events.db are not fetched again: each poll asks only for
+    // prints newer than the latest stored one, and the stored tape is merged back in below.
+    let incremental =
+        |platform| polls_sales_incrementally(platform, history_retention, sales_lookback);
     let mut stored_sales = queue
         .load_market_history(game, started_at - sales_lookback, started_at)
         .await?
         .sales;
     stored_sales.retain(|sale| {
-        seen.contains(&sale.item) && clients.iter().any(|(active, _)| *active == sale.platform)
+        incremental(sale.platform)
+            && seen.contains(&sale.item)
+            && clients.iter().any(|(active, _)| *active == sale.platform)
     });
     let mut latest_sales = latest_sale_times(&stored_sales);
     for sample in 0..samples {
@@ -261,7 +265,9 @@ pub async fn collect(
                 let item_since = incremental_since(&latest_sales, *platform, item, since);
                 match client.recent_sales(item, item_since).await {
                     Ok(sales) => {
-                        note_latest_sales(&mut latest_sales, &sales);
+                        if incremental(*platform) {
+                            note_latest_sales(&mut latest_sales, &sales);
+                        }
                         depth.add_sales(sales);
                     }
                     Err(Error::RateLimited { .. }) => {}
@@ -384,6 +390,16 @@ pub async fn collect(
         },
         history,
     ))
+}
+
+/// Only DMarket pages its sales tape, and the stored tape stands in for a full fetch only
+/// when retention covers the whole lookback.
+fn polls_sales_incrementally(
+    platform: Platform,
+    retention: TimeDelta,
+    lookback: TimeDelta,
+) -> bool {
+    platform == Platform::DMarket && retention >= lookback
 }
 
 /// Prints can be published slightly out of order, so incremental polls re-read this much
@@ -531,6 +547,27 @@ mod tests {
             at(10)
         );
         note_latest_sales(&mut latest, &[sale("c", at(9))]);
+        let days = TimeDelta::days;
+        assert!(polls_sales_incrementally(
+            Platform::DMarket,
+            days(40),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::DMarket,
+            days(30),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::CsFloat,
+            days(40),
+            days(37)
+        ));
+        assert!(!polls_sales_incrementally(
+            Platform::Skinport,
+            days(40),
+            days(37)
+        ));
         assert_eq!(
             incremental_since(&latest, Platform::DMarket, &item, floor),
             at(8)

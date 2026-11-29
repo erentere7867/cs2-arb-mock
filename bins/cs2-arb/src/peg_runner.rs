@@ -72,6 +72,8 @@ pub struct PegBidDashboard {
 pub struct PegSkipRow {
     pub platform: Platform,
     pub item: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_bucket: Option<FloatBucket>,
     pub reason: String,
 }
 
@@ -258,7 +260,10 @@ impl PegBidDashboard {
                     out,
                     "| {:?} | {} | {} |",
                     skip.platform,
-                    escape_md_cell(&skip.item),
+                    escape_md_cell(&match skip.float_bucket {
+                        Some(bucket) => format!("{} ({bucket:?})", skip.item),
+                        None => skip.item.clone(),
+                    }),
                     skip.reason
                 );
             }
@@ -711,9 +716,10 @@ pub fn run_peg_bid_engine(
         peg_skips: strategy
             .skip_reasons()
             .into_iter()
-            .map(|(platform, item, _, reason)| PegSkipRow {
+            .map(|(platform, item, float_bucket, reason)| PegSkipRow {
                 platform,
                 item: item.market_hash_name.clone(),
+                float_bucket,
                 reason: describe_skip(reason),
             })
             .collect(),

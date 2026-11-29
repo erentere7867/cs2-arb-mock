@@ -6,11 +6,12 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, Utc};
 use cs2_arb_core::{
-    BuyOrder, FeeSchedules, FloatBucket, ItemId, Money, Platform, PriceSnapshot, Result, Sale,
-    SimulationMode,
+    BuyOrder, FeeSchedules, FloatBucket, ItemId, Money, Order, Platform, PriceSnapshot, Result,
+    Sale, SimulationMode,
 };
 use cs2_arb_events::queue::MarketHistory;
 use cs2_arb_sim::venues::{VenueAccounts, VenueBalance};
+use cs2_arb_sim::wear::order_matches_float;
 use cs2_arb_sim::{BuyOrderFillConfig, BuyOrderFillSimulator};
 use cs2_arb_strategy::regime::{MarketRegime, RegimeState, RegimeStatus};
 use cs2_arb_strategy::{
@@ -66,6 +67,166 @@ pub struct PegBidDashboard {
     /// When the peg strategy last evaluated, i.e. how current `peg_skips` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peg_skips_as_of: Option<DateTime<Utc>>,
+    /// Per book, how often real prints and recorded asks reached the resting bids.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub peg_reach: Vec<PegReachRow>,
+}
+
+/// What reached a book's mock peg bids while they rested: verified prints and
+/// recorded lowest asks on the bid's own venue, after placement, against the bid
+/// price at the time. Measures the fill rate instead of assuming one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PegReachRow {
+    pub platform: Platform,
+    pub item: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_bucket: Option<FloatBucket>,
+    /// Distinct mock bids placed, including reprices.
+    pub bids: usize,
+    pub resting_secs: i64,
+    pub venue_prints: usize,
+    pub prints_at_or_below_bid: usize,
+    pub ask_quotes: usize,
+    pub asks_at_or_below_bid: usize,
+    pub fills: usize,
+}
+
+struct OpenReach {
+    row: usize,
+    platform: Platform,
+    item: ItemId,
+    float_bucket: Option<FloatBucket>,
+    limit: Money,
+    placed_at: DateTime<Utc>,
+}
+
+#[derive(Default)]
+struct ReachTracker {
+    rows: Vec<PegReachRow>,
+    index: HashMap<(Platform, String, Option<FloatBucket>), usize>,
+    open: HashMap<String, OpenReach>,
+}
+
+impl ReachTracker {
+    /// Start tracking newly resting bids and close the ones no longer resting.
+    fn sync<'a>(
+        &mut self,
+        active: impl IntoIterator<Item = (&'a Order, DateTime<Utc>)>,
+        now: DateTime<Utc>,
+    ) {
+        let mut resting = HashSet::new();
+        for (order, placed_at) in active {
+            resting.insert(order.id.clone());
+            if self.open.contains_key(&order.id) {
+                continue;
+            }
+            let key = (
+                order.platform,
+                order.item.market_hash_name.clone(),
+                order.float_bucket,
+            );
+            let row = *self.index.entry(key).or_insert_with(|| {
+                self.rows.push(PegReachRow {
+                    platform: order.platform,
+                    item: order.item.market_hash_name.clone(),
+                    float_bucket: order.float_bucket,
+                    bids: 0,
+                    resting_secs: 0,
+                    venue_prints: 0,
+                    prints_at_or_below_bid: 0,
+                    ask_quotes: 0,
+                    asks_at_or_below_bid: 0,
+                    fills: 0,
+                });
+                self.rows.len() - 1
+            });
+            self.rows[row].bids += 1;
+            self.open.insert(
+                order.id.clone(),
+                OpenReach {
+                    row,
+                    platform: order.platform,
+                    item: order.item.clone(),
+                    float_bucket: order.float_bucket,
+                    limit: order.limit_price,
+                    placed_at,
+                },
+            );
+        }
+        let closed: Vec<String> = self
+            .open
+            .keys()
+            .filter(|id| !resting.contains(*id))
+            .cloned()
+            .collect();
+        for id in closed {
+            if let Some(bid) = self.open.remove(&id) {
+                self.rows[bid.row].resting_secs += (now - bid.placed_at).num_seconds().max(0);
+            }
+        }
+    }
+
+    fn observe_sale(&mut self, sale: &Sale) {
+        if !sale.verified || sale.price.0 <= 0 {
+            return;
+        }
+        for bid in self.open.values() {
+            if bid.platform == sale.platform
+                && bid.item == sale.item
+                && sale.sold_at > bid.placed_at
+                && order_matches_float(
+                    bid.item.wear_tier,
+                    bid.float_bucket,
+                    sale.item.wear_tier,
+                    sale.float_value,
+                    BuyOrderFillConfig::default().tier_only_matches_any_float,
+                )
+            {
+                let row = &mut self.rows[bid.row];
+                row.venue_prints += 1;
+                if sale.price <= bid.limit {
+                    row.prints_at_or_below_bid += 1;
+                }
+            }
+        }
+    }
+
+    fn observe_snapshot(&mut self, snap: &PriceSnapshot) {
+        if snap.price.0 <= 0 {
+            return;
+        }
+        for bid in self.open.values() {
+            if bid.platform == snap.platform
+                && bid.item == snap.item
+                && (bid.float_bucket.is_none() || bid.float_bucket == snap.float_bucket)
+                && snap.observed_at > bid.placed_at
+            {
+                let row = &mut self.rows[bid.row];
+                row.ask_quotes += 1;
+                if snap.price <= bid.limit {
+                    row.asks_at_or_below_bid += 1;
+                }
+            }
+        }
+    }
+
+    fn record_fill(&mut self, order_id: &str) {
+        if let Some(bid) = self.open.get(order_id) {
+            self.rows[bid.row].fills += 1;
+        }
+    }
+
+    fn finish(mut self, now: DateTime<Utc>) -> Vec<PegReachRow> {
+        self.sync(std::iter::empty(), now);
+        self.rows.sort_by(|a, b| {
+            (a.platform as u8, &a.item, a.float_bucket.map(|b| b as u8)).cmp(&(
+                b.platform as u8,
+                &b.item,
+                b.float_bucket.map(|b| b as u8),
+            ))
+        });
+        self.rows
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -280,6 +441,41 @@ impl PegBidDashboard {
             out.push('\n');
         }
 
+        if !self.peg_reach.is_empty() {
+            let _ = writeln!(out, "### Peg Bid Reach\n");
+            let _ = writeln!(
+                out,
+                "Verified prints and recorded lowest asks on each bid's venue while it rested. A bid fills only on a verified print at or below it.\n"
+            );
+            let _ = writeln!(
+                out,
+                "| Platform | Item | Bids | Hours Resting | Venue Prints | Prints ≤ Bid | Ask Quotes | Asks ≤ Bid | Fills |"
+            );
+            let _ = writeln!(
+                out,
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+            );
+            for row in &self.peg_reach {
+                let _ = writeln!(
+                    out,
+                    "| {:?} | {} | {} | {:.1} | {} | {} | {} | {} | {} |",
+                    row.platform,
+                    escape_md_cell(&match row.float_bucket {
+                        Some(bucket) => format!("{} ({bucket:?})", row.item),
+                        None => row.item.clone(),
+                    }),
+                    row.bids,
+                    row.resting_secs as f64 / 3600.0,
+                    row.venue_prints,
+                    row.prints_at_or_below_bid,
+                    row.ask_quotes,
+                    row.asks_at_or_below_bid,
+                    row.fills,
+                );
+            }
+            out.push('\n');
+        }
+
         let _ = writeln!(out, "### Locked Inventory\n");
         if self.locked_inventory.is_empty() {
             let _ = writeln!(out, "_None_\n");
@@ -427,6 +623,7 @@ pub fn run_peg_bid_engine(
     let mut last_regime = market_regime.map(|_| RegimeState::default());
     let mut bypassed_positions = HashSet::new();
     let mut last_status = None;
+    let mut reach = ReachTracker::default();
 
     while let Some(now) = times.pop_first() {
         let snapshot_tick = sorted_snapshots
@@ -490,8 +687,16 @@ pub fn run_peg_bid_engine(
             )?;
         }
 
+        reach.sync(
+            simulator
+                .active_bids()
+                .into_iter()
+                .map(|bid| (&bid.order, bid.placed_at)),
+            now,
+        );
         while snap_idx < sorted_snapshots.len() && sorted_snapshots[snap_idx].observed_at <= now {
             let snap = &sorted_snapshots[snap_idx];
+            reach.observe_snapshot(snap);
             if snap.price.0 > 0 {
                 latest_prices.insert(
                     (snap.platform, snap.item.clone(), snap.float_bucket),
@@ -530,8 +735,16 @@ pub fn run_peg_bid_engine(
             &mut accounted_fee_losses,
         )?;
 
+        reach.sync(
+            simulator
+                .active_bids()
+                .into_iter()
+                .map(|bid| (&bid.order, bid.placed_at)),
+            now,
+        );
         while sale_idx < sorted_sales.len() && sorted_sales[sale_idx].sold_at <= now {
             let sale = &sorted_sales[sale_idx];
+            reach.observe_sale(sale);
             if sale.price.0 > 0 {
                 let bucket = sale.float_value.and_then(FloatBucket::from_float);
                 latest_prices.insert((sale.platform, sale.item.clone(), bucket), sale.price);
@@ -546,6 +759,7 @@ pub fn run_peg_bid_engine(
                     .is_none_or(|state| state.allows(&order.item))
             }) {
                 bids_filled += 1;
+                reach.record_fill(&report.fill.order.id);
                 let unrealized = compute_unrealized_pnl(&simulator, &latest_prices);
                 let _ = risk.record_marked_fill(&report.fill, unrealized, Money(0))?;
                 if simulator.is_order_filled(&report.fill.order.id) {
@@ -567,6 +781,13 @@ pub fn run_peg_bid_engine(
                     );
                 }
             }
+            reach.sync(
+                simulator
+                    .active_bids()
+                    .into_iter()
+                    .map(|bid| (&bid.order, bid.placed_at)),
+                now,
+            );
             sale_idx += 1;
         }
 
@@ -672,7 +893,15 @@ pub fn run_peg_bid_engine(
             now,
             &mut accounted_fee_losses,
         )?;
+        reach.sync(
+            simulator
+                .active_bids()
+                .into_iter()
+                .map(|bid| (&bid.order, bid.placed_at)),
+            now,
+        );
     }
+    let peg_reach = last_now.map_or_else(Vec::new, |now| reach.finish(now));
 
     if let Some(now) = last_now {
         simulator.advance_venue_accounts(now)?;
@@ -734,6 +963,7 @@ pub fn run_peg_bid_engine(
             })
             .collect(),
         peg_skips_as_of: strategy.skip_reasons_as_of(),
+        peg_reach,
     })
 }
 
@@ -1015,6 +1245,64 @@ mod tests {
     }
 
     #[test]
+    fn reach_counts_only_venue_prints_and_asks_after_placement_against_the_bid() {
+        let order = Order {
+            id: "bid-1".into(),
+            side: cs2_arb_core::OrderSide::Buy,
+            platform: Platform::Waxpeer,
+            item: item(),
+            float_bucket: None,
+            quantity: 1,
+            limit_price: Money(1_610),
+            submitted_at: t(1, 10),
+        };
+        let sale = |platform, hour, price| Sale {
+            id: format!("{platform:?}-{hour}-{price}"),
+            platform,
+            item: item(),
+            price: Money(price),
+            float_value: Some(0.2),
+            sold_at: t(1, hour),
+            verified: true,
+        };
+        let ask = |hour, price| PriceSnapshot {
+            platform: Platform::Waxpeer,
+            item: item(),
+            float_bucket: None,
+            price: Money(price),
+            observed_at: t(1, hour),
+        };
+        let mut reach = ReachTracker::default();
+        reach.sync([(&order, t(1, 10))], t(1, 10));
+        reach.observe_sale(&sale(Platform::Waxpeer, 10, 1_500));
+        reach.observe_sale(&sale(Platform::Waxpeer, 11, 2_231));
+        reach.observe_sale(&sale(Platform::Waxpeer, 12, 1_610));
+        reach.observe_sale(&sale(Platform::DMarket, 12, 1_000));
+        reach.observe_snapshot(&ask(11, 2_231));
+        reach.observe_snapshot(&ask(12, 1_600));
+        reach.record_fill("bid-1");
+        reach.sync(std::iter::empty(), t(1, 14));
+        reach.observe_sale(&sale(Platform::Waxpeer, 15, 1_000));
+
+        let rows = reach.finish(t(1, 16));
+        assert_eq!(
+            rows,
+            vec![PegReachRow {
+                platform: Platform::Waxpeer,
+                item: item().market_hash_name,
+                float_bucket: None,
+                bids: 1,
+                resting_secs: 4 * 3_600,
+                venue_prints: 2,
+                prints_at_or_below_bid: 1,
+                ask_quotes: 2,
+                asks_at_or_below_bid: 1,
+                fills: 1,
+            }]
+        );
+    }
+
+    #[test]
     fn end_to_end_peg_bid_fill_seven_day_lock_relist_and_dashboard() {
         let mut snapshots = Vec::new();
         let mut sales = Vec::new();
@@ -1058,6 +1346,16 @@ mod tests {
             platform: Platform::CsFloat,
             item: item(),
             price: Money(8_450),
+            float_value: Some(0.20),
+            sold_at: t(4, 14),
+            verified: true,
+        });
+        // A second crossing print in the same batch must not count against the filled bid.
+        sales.push(Sale {
+            id: "same-batch-print".into(),
+            platform: Platform::CsFloat,
+            item: item(),
+            price: Money(8_400),
             float_value: Some(0.20),
             sold_at: t(4, 14),
             verified: true,
@@ -1150,6 +1448,12 @@ mod tests {
         let md = final_dashboard.to_markdown();
         assert!(md.contains("Active Mock Bids"));
         assert!(md.contains("Locked Inventory"));
+        assert_eq!(final_dashboard.peg_reach.len(), 1);
+        let reach = &final_dashboard.peg_reach[0];
+        assert_eq!(reach.fills, 1);
+        assert!(reach.bids >= 1);
+        assert_eq!(reach.prints_at_or_below_bid, 1);
+        assert!(md.contains("### Peg Bid Reach"));
         assert!(md.contains("Realized Buy-Order P&L"));
         assert!(md.contains("$12.99"));
     }

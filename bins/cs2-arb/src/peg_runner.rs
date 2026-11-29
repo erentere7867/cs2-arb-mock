@@ -800,7 +800,7 @@ fn describe_skip(reason: &PegBidSkipReason) -> String {
         ),
         PegBidSkipReason::Unchanged => "resting bid unchanged".into(),
         PegBidSkipReason::PlacementRejected { kept_resting } => format!(
-            "regime, cash or risk limits refused the bid{}",
+            "regime, venue cash, risk limits or the simulator refused the bid{}",
             if *kept_resting {
                 "; resting bid kept"
             } else {

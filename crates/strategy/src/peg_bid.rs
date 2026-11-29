@@ -205,7 +205,7 @@ pub enum PegBidSkipReason {
         proposed: Money,
     },
     Unchanged,
-    /// The caller's placement check (regime, cash, risk limits) refused the bid.
+    /// The caller's placement check (regime, cash, risk limits, simulator) refused the bid.
     PlacementRejected {
         kept_resting: bool,
     },

@@ -1350,6 +1350,16 @@ mod tests {
             sold_at: t(4, 14),
             verified: true,
         });
+        // A second crossing print in the same batch must not count against the filled bid.
+        sales.push(Sale {
+            id: "same-batch-print".into(),
+            platform: Platform::CsFloat,
+            item: item(),
+            price: Money(8_400),
+            float_value: Some(0.20),
+            sold_at: t(4, 14),
+            verified: true,
+        });
 
         // Mid-lock check (day 8): item must still be locked with ~3d remaining, 0 realized sales.
         let mid_dashboard = run_peg_bid_engine(
@@ -1442,7 +1452,7 @@ mod tests {
         let reach = &final_dashboard.peg_reach[0];
         assert_eq!(reach.fills, 1);
         assert!(reach.bids >= 1);
-        assert!(reach.prints_at_or_below_bid >= 1);
+        assert_eq!(reach.prints_at_or_below_bid, 1);
         assert!(md.contains("### Peg Bid Reach"));
         assert!(md.contains("Realized Buy-Order P&L"));
         assert!(md.contains("$12.99"));

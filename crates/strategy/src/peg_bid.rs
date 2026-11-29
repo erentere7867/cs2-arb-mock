@@ -1260,6 +1260,38 @@ mod tests {
             .unwrap();
         assert!(placed.order.limit_price <= ceiling);
         assert!(placed.expected_net_margin_pct >= 7.0);
+        let economics = evaluate_bid_economics(
+            placed.order.limit_price,
+            Money(10_000),
+            ceiling,
+            schedule,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(
+            placed.expected_net_margin_pct,
+            economics.expected_net_margin_pct
+        );
+        for swapped in [
+            exit_schedule(
+                schedules.get(Platform::DMarket),
+                schedules.get(Platform::Waxpeer),
+            ),
+            schedules.get(Platform::Waxpeer),
+        ] {
+            assert_ne!(
+                evaluate_bid_economics(
+                    placed.order.limit_price,
+                    Money(10_000),
+                    ceiling,
+                    swapped,
+                    &config
+                )
+                .unwrap()
+                .expected_net_margin_pct,
+                placed.expected_net_margin_pct
+            );
+        }
 
         for (venue, sales, enabled) in [
             (Platform::DMarket, 14, true),

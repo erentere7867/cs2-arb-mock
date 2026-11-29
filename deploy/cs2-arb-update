@@ -37,22 +37,19 @@ if [[ $dashboard == true ]]; then
     units+=(cs2-arb-dashboard.service)
 fi
 "$cargo" build --locked --release "${bins[@]}"
-# Restart enabled feed recorders only on releases that have them; stop them on a
-# rollback to an older release, whose CLI has no `skinport-feed`.
+# Restart enabled feed recorders only on releases that have them. A rollback to an
+# older release, whose CLI has no `skinport-feed`, disables them once it is live.
 feeds=(cs2-arb-skinport-feed@cs2.service cs2-arb-skinport-feed@rust.service)
-if "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
-    for feed in "${feeds[@]}"; do
-        if systemctl is-enabled --quiet "$feed"; then
+stale_feeds=()
+for feed in "${feeds[@]}"; do
+    if systemctl is-enabled --quiet "$feed"; then
+        if "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
             units+=("$feed")
+        else
+            stale_feeds+=("$feed")
         fi
-    done
-else
-    for feed in "${feeds[@]}"; do
-        if systemctl is-active --quiet "$feed"; then
-            sudo systemctl stop "$feed"
-        fi
-    done
-fi
+    fi
+done
 
 stage=$(mktemp -d "$data/releases/.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
@@ -70,6 +67,9 @@ mv -Tf -- "$stage" "$data/current"
 
 if [[ $dashboard == false ]] && systemctl is-active --quiet cs2-arb-dashboard.service; then
     sudo systemctl stop cs2-arb-dashboard.service
+fi
+if (( ${#stale_feeds[@]} )); then
+    sudo systemctl disable --now "${stale_feeds[@]}"
 fi
 sudo systemctl restart "${units[@]}"
 systemctl --no-pager --lines=0 status "${units[@]}"

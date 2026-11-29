@@ -373,6 +373,23 @@ async fn run(
     let mut fees = FeeSchedules::from_toml(&config)?;
     let settings: Settings =
         toml::from_str(&config).map_err(|err| Error::InvalidConfig(err.message().to_owned()))?;
+    if settings.peg_bid.cross_venue_exits && !settings.relist.cross_venue {
+        return Err(Error::InvalidConfig(
+            "peg_bid.cross_venue_exits values exits on venues the relist only sells on with relist.cross_venue".into(),
+        ));
+    }
+    if settings.peg_bid.cross_venue_exits
+        && (settings
+            .peg_bid
+            .cross_venue_min_sales
+            .max(settings.peg_bid.min_median_samples)
+            < settings.relist.min_sales_for_ask_fill as usize
+            || settings.peg_bid.lookback_days > settings.relist.volume_window_days)
+    {
+        return Err(Error::InvalidConfig(
+            "the larger of peg_bid.cross_venue_min_sales and peg_bid.min_median_samples must be at least relist.min_sales_for_ask_fill, and peg_bid.lookback_days at most relist.volume_window_days, so every exit venue a bid is valued on can also take the relist".into(),
+        ));
+    }
     let game = settings.game;
     let markets = settings.market_allowlist()?;
     let audit_enabled = settings.platform_audit

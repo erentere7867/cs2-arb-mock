@@ -16,8 +16,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use cs2_arb_core::{
-    BuyOrder, Error, FeeSchedule, FeeSchedules, FloatBucket, ItemId, Money, Order, OrderSide,
-    Platform, PriceSnapshot, Result, Sale,
+    BuyOrder, Error, FeeSchedule, FeeSchedules, FloatBucket, FundingFees, ItemId, Money, Order,
+    OrderSide, Platform, PriceSnapshot, Result, Sale,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,14 @@ pub struct PegBidConfig {
     /// this percentage. `None` (default) declines to bid without a sales tape, which is
     /// the case for Waxpeer, whose adapter has no verified sale feed.
     pub ask_only_exit_haircut_pct: Option<f64>,
+    /// Also value a bid's exit on the other sell venues (CSFloat, DMarket, Waxpeer; never
+    /// Skinport) from their verified sales, with the bid venue's buyer and deposit fees and
+    /// the exit venue's seller, withdrawal and cash-out fees; the best ceiling wins. Needs
+    /// `[relist] cross_venue` so the lot can actually be sold there. Default false.
+    pub cross_venue_exits: bool,
+    /// Verified sales an exit venue other than the bid venue needs in the lookback before it
+    /// values an exit, matching the relist's `min_sales_for_ask_fill`. Default 15.
+    pub cross_venue_min_sales: usize,
 }
 
 impl Default for PegBidConfig {
@@ -85,6 +93,8 @@ impl Default for PegBidConfig {
             allowed_platforms: vec![Platform::CsFloat, Platform::Waxpeer],
             tier_only_exit_quantile: 0.25,
             ask_only_exit_haircut_pct: None,
+            cross_venue_exits: false,
+            cross_venue_min_sales: 15,
         }
     }
 }
@@ -405,6 +415,60 @@ impl PegBidStrategy {
         Some((value, asks.len()))
     }
 
+    /// Exit valuation with the highest margin ceiling for a book on `platform`: its own
+    /// venue's and, with `cross_venue_exits`, every other sell venue with at least
+    /// `cross_venue_min_sales` verified sales in the lookback.
+    fn best_exit(
+        &self,
+        platform: Platform,
+        item: &ItemId,
+        float_bucket: Option<FloatBucket>,
+        fees: &FeeSchedules,
+        now: DateTime<Utc>,
+    ) -> Result<ExitValuation> {
+        let buy = fees.get(platform);
+        let others = Platform::SELL_VENUES
+            .into_iter()
+            .filter(|venue| self.config.cross_venue_exits && *venue != platform);
+        let mut valuation = ExitValuation::NoHistory;
+        for venue in std::iter::once(platform).chain(others) {
+            let required = self
+                .config
+                .cross_venue_min_sales
+                .max(self.config.min_median_samples);
+            if venue != platform
+                && self
+                    .window_prices(&self.price_history, venue, item, float_bucket, now)
+                    .len()
+                    < required
+            {
+                continue;
+            }
+            let Some((median, _)) = self.rolling_median(venue, item, float_bucket, now) else {
+                continue;
+            };
+            let schedule = if venue == platform {
+                buy
+            } else {
+                exit_schedule(buy, fees.get(venue))
+            };
+            let Some(ceiling) = compute_effective_ceiling(median, schedule, &self.config)? else {
+                if matches!(valuation, ExitValuation::NoHistory) {
+                    valuation = ExitValuation::Unprofitable;
+                }
+                continue;
+            };
+            if !matches!(valuation, ExitValuation::Exit { ceiling: best, .. } if best >= ceiling) {
+                valuation = ExitValuation::Exit {
+                    median,
+                    schedule,
+                    ceiling,
+                };
+            }
+        }
+        Ok(valuation)
+    }
+
     /// Prices in the lookback window for one venue and item. A float bucket selects only
     /// that bucket; a tier-only query takes every bucket, because any float in the tier
     /// can fill a tier-only bid.
@@ -464,27 +528,30 @@ impl PegBidStrategy {
             return Ok(PegBidDecision::Skipped(PegBidSkipReason::NoBuyOrderData));
         };
 
-        let Some((rolling_median, _)) = self.rolling_median(platform, item, float_bucket, now)
-        else {
-            self.active_bids.remove(&key);
-            let found = self.sample_count(platform, item, float_bucket, now);
-            return Ok(PegBidDecision::Skipped(
-                PegBidSkipReason::InsufficientMedianHistory {
-                    found,
-                    required: self.config.min_median_samples,
-                },
-            ));
-        };
-
-        let schedule = fees.get(platform);
-        let Some(effective_ceiling) =
-            compute_effective_ceiling(rolling_median, schedule, &self.config)?
-        else {
-            self.active_bids.remove(&key);
-            return Ok(PegBidDecision::Skipped(
-                PegBidSkipReason::NoProfitableCeiling,
-            ));
-        };
+        let (rolling_median, schedule, effective_ceiling) =
+            match self.best_exit(platform, item, float_bucket, fees, now)? {
+                ExitValuation::Exit {
+                    median,
+                    schedule,
+                    ceiling,
+                } => (median, schedule, ceiling),
+                ExitValuation::Unprofitable => {
+                    self.active_bids.remove(&key);
+                    return Ok(PegBidDecision::Skipped(
+                        PegBidSkipReason::NoProfitableCeiling,
+                    ));
+                }
+                ExitValuation::NoHistory => {
+                    self.active_bids.remove(&key);
+                    let found = self.sample_count(platform, item, float_bucket, now);
+                    return Ok(PegBidDecision::Skipped(
+                        PegBidSkipReason::InsufficientMedianHistory {
+                            found,
+                            required: self.config.min_median_samples,
+                        },
+                    ));
+                }
+            };
 
         let target_bid = outbid_price(platform, top_bid.price, self.config.bid_increment)?;
         let proposed_bid = if target_bid <= effective_ceiling {
@@ -670,11 +737,9 @@ impl PegBidStrategy {
     ) -> Result<()> {
         let mut cancelled = Vec::new();
         for (key @ (platform, item, bucket), active) in &self.active_bids {
-            let ceiling = match self.rolling_median(*platform, item, *bucket, now) {
-                Some((median, _)) => {
-                    compute_effective_ceiling(median, fees.get(*platform), &self.config)?
-                }
-                None => None,
+            let ceiling = match self.best_exit(*platform, item, *bucket, fees, now)? {
+                ExitValuation::Exit { ceiling, .. } => Some(ceiling),
+                ExitValuation::Unprofitable | ExitValuation::NoHistory => None,
             };
             let target_exceeds_ceiling =
                 if let (Some(ceiling), Some(top)) = (ceiling, self.fresh_top_bid(key, now)) {
@@ -765,6 +830,32 @@ impl PegBidStrategy {
             .len()
     }
 }
+enum ExitValuation {
+    NoHistory,
+    Unprofitable,
+    Exit {
+        median: Money,
+        schedule: FeeSchedule,
+        ceiling: Money,
+    },
+}
+
+/// Fees of buying on one venue and selling on another: the buy venue's buyer fee and deposit
+/// leg, and the exit venue's seller fee, withdrawal and cash-out legs.
+pub fn exit_schedule(buy: FeeSchedule, sell: FeeSchedule) -> FeeSchedule {
+    FeeSchedule {
+        buyer_fee_pct: buy.buyer_fee_pct,
+        buyer_fixed_fee: buy.buyer_fixed_fee,
+        seller_fee_pct: sell.seller_fee_pct,
+        seller_fixed_fee: sell.seller_fixed_fee,
+        funding: FundingFees {
+            crypto_deposit: buy.funding.crypto_deposit,
+            crypto_withdrawal: sell.funding.crypto_withdrawal,
+            bank_cashout: sell.funding.bank_cashout,
+        },
+    }
+}
+
 /// Smallest price step a venue accepts at `price`, in cents. Waxpeer buy orders must be a
 /// multiple of a step that grows with the price (POST /v2/create-buy-order,
 /// https://docs.waxpeer.com/openapi.json); other venues take any cent.
@@ -1117,6 +1208,107 @@ mod tests {
         assert_eq!(active.rolling_median, Money(10_000));
         assert!(active.expected_net_margin_pct >= 7.0);
         assert!(active.order.limit_price <= active.effective_ceiling);
+    }
+
+    #[test]
+    fn waxpeer_book_is_valued_on_another_sell_venue_with_its_fees() {
+        let schedules = fees();
+        let now = t(12, 0);
+        let config = PegBidConfig {
+            allowed_platforms: vec![Platform::Waxpeer],
+            cross_venue_exits: true,
+            ..PegBidConfig::default()
+        };
+        let book = |strategy: &mut PegBidStrategy, venue: Platform, sales: usize| {
+            for i in 0..sales {
+                strategy.observe_sale(&Sale {
+                    id: format!("{venue:?}-{i}"),
+                    platform: venue,
+                    item: item(),
+                    price: Money(10_000),
+                    float_value: None,
+                    sold_at: now - Duration::hours(i as i64 + 1),
+                    verified: true,
+                });
+            }
+            strategy.ingest_buy_order(BuyOrder {
+                platform: Platform::Waxpeer,
+                item: item(),
+                float_bucket: None,
+                price: Money(7_000),
+                quantity: 1,
+                observed_at: now,
+            });
+        };
+        let evaluate = |strategy: &mut PegBidStrategy| {
+            strategy
+                .evaluate_item(Platform::Waxpeer, &item(), None, &schedules, now)
+                .unwrap()
+        };
+
+        let mut cross = PegBidStrategy::new(config.clone()).unwrap();
+        book(&mut cross, Platform::DMarket, 15);
+        let PegBidDecision::Placed(placed) = evaluate(&mut cross) else {
+            panic!("expected a bid valued on DMarket sales");
+        };
+        let schedule = exit_schedule(
+            schedules.get(Platform::Waxpeer),
+            schedules.get(Platform::DMarket),
+        );
+        let ceiling = compute_effective_ceiling(Money(10_000), schedule, &config)
+            .unwrap()
+            .unwrap();
+        assert!(placed.order.limit_price <= ceiling);
+        assert!(placed.expected_net_margin_pct >= 7.0);
+        let economics = evaluate_bid_economics(
+            placed.order.limit_price,
+            Money(10_000),
+            ceiling,
+            schedule,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(
+            placed.expected_net_margin_pct,
+            economics.expected_net_margin_pct
+        );
+        for swapped in [
+            exit_schedule(
+                schedules.get(Platform::DMarket),
+                schedules.get(Platform::Waxpeer),
+            ),
+            schedules.get(Platform::Waxpeer),
+        ] {
+            assert_ne!(
+                evaluate_bid_economics(
+                    placed.order.limit_price,
+                    Money(10_000),
+                    ceiling,
+                    swapped,
+                    &config
+                )
+                .unwrap()
+                .expected_net_margin_pct,
+                placed.expected_net_margin_pct
+            );
+        }
+
+        for (venue, sales, enabled) in [
+            (Platform::DMarket, 14, true),
+            (Platform::Skinport, 30, true),
+            (Platform::DMarket, 15, false),
+        ] {
+            let mut strategy = PegBidStrategy::new(PegBidConfig {
+                cross_venue_exits: enabled,
+                ..config.clone()
+            })
+            .unwrap();
+            book(&mut strategy, venue, sales);
+            assert!(matches!(
+                evaluate(&mut strategy),
+                PegBidDecision::Skipped(PegBidSkipReason::InsufficientMedianHistory { .. })
+            ));
+        }
     }
 
     #[test]

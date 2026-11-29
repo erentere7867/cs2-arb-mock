@@ -410,11 +410,14 @@ impl RelistEngine {
                         continue;
                     }
                     let mut best = None;
-                    for platform in std::iter::once(pos.acquired_on).chain(
-                        Platform::ALL
-                            .into_iter()
-                            .filter(|p| self.config.cross_venue && *p != pos.acquired_on),
-                    ) {
+                    for platform in std::iter::once(pos.acquired_on)
+                        .chain(
+                            Platform::ALL
+                                .into_iter()
+                                .filter(|p| self.config.cross_venue && *p != pos.acquired_on),
+                        )
+                        .filter(|p| p.is_sell_venue())
+                    {
                         if (self.config.cross_venue || self.config.instant_sale)
                             && self.trailing_volume(
                                 platform,
@@ -453,7 +456,7 @@ impl RelistEngine {
                     }
                     let ask_value = best.map_or(0, |(_, _, value)| value);
                     let mut instant = None;
-                    for platform in Platform::ALL {
+                    for platform in Platform::SELL_VENUES {
                         if platform != pos.acquired_on && !self.config.cross_venue {
                             continue;
                         }
@@ -1192,6 +1195,31 @@ mod tests {
             .unwrap();
         assert!(step.realized_sales.is_empty());
         assert_eq!(step.listed_orders[0].limit_price, Money(10_000));
+    }
+
+    #[test]
+    fn cross_venue_relist_never_lists_on_skinport() {
+        let acquired = t(1, 12);
+        let now = t(8, 12);
+        let mut engine = RelistEngine::new(RelistConfig {
+            cross_venue: true,
+            ..RelistConfig::default()
+        })
+        .unwrap();
+        let position = make_position(acquired);
+        engine.track_position(position, acquired);
+        let sales: Vec<_> = make_sales(20, 20_000, now)
+            .into_iter()
+            .map(|s| Sale {
+                platform: Platform::Skinport,
+                ..s
+            })
+            .collect();
+        let step = engine.step(&sales, &[], &fees(), now).unwrap();
+        assert!(step
+            .listed_orders
+            .iter()
+            .all(|order| order.platform != Platform::Skinport));
     }
 
     #[test]

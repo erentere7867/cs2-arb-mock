@@ -44,6 +44,7 @@ cargo run --release --bin cs2-arb -- --config research/data/replay/replay.toml b
 | `validate.py` §2 | Does the dip rule beat simply buying every day? Variants with the regime gate and a market-stress proxy. | Prices and daily sale counts | Historical update windows are unavailable; market stress stands in for them. |
 | `validate.py` §3 | What does a peg bid at the margin ceiling earn, given who sells into it? | Dispersion of the latest 40 prints around CSFloat's float-adjusted price | That dispersion is assumed stable; a lot sells on the first day the lock allows. |
 | `spread_scan.py` | How much cross-venue spread exists after fees, at ask prices and at actual sale prices? | Whole live catalogue of both venues | Aggregate prices across floats and stickers, so survivors are upper bounds. |
+| `rust_universe.py` | Which Rust skins are liquid enough to watch? | Top Waxpeer Rust listings, priced at $3 or more, by listing count | Signed GET-only DMarket reads, run from the VPS; counts stop at 200 sales. |
 | `update_study.py` | Do updates move prices, before or after release, and does the dip rule pay inside real update windows? | Steam update posts with dates and patch notes; prices | Tags come from patterns plus a short reviewed override list; announcement dates stand in for the SteamDB build times. |
 | `export_replay.py` + engine | Does the engine reproduce the harness on the same paths? | Prices, daily sale counts | Individual prints are evenly spaced at the daily average (`recon-` IDs). |
 
@@ -59,7 +60,7 @@ cs2-arb-update claude/lucid-bohr-h3lsqs
   backtest --history-db /home/ubuntu/cs2-arb-mock-data/events.db --output-dir /home/ubuntu/cs2-arb-mock-data/reports/recorded
 ```
 
-The research scripts need no keys and run anywhere with Python 3.11+.
+The research scripts need no keys and run anywhere with Python 3.11+, except `rust_universe.py`, which signs DMarket reads with `DMARKET_PUBLIC_KEY` and `DMARKET_SECRET_KEY` from the environment and so runs on the VPS.
 
 ## Reading the results
 

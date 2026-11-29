@@ -31,6 +31,9 @@ pub struct LockedInventoryRow {
     pub cost_basis: Money,
     pub locked_until: DateTime<Utc>,
     pub remaining_lock_secs: i64,
+    /// Bought while the regime gate was bypassed for missing history.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub regime_bypassed: bool,
 }
 
 /// Summary snapshot of the mock peg-bidding & auto-relisting engine.
@@ -138,7 +141,12 @@ impl PegBidDashboard {
         let _ = writeln!(out, "| Metric | Value |");
         let _ = writeln!(out, "| --- | ---: |");
         if let Some(regime) = self.market_regime {
-            let _ = writeln!(out, "| Market Regime | {} |", regime.status.label());
+            let bypass = if regime.gate_bypassed {
+                " (gate bypassed: warm-up paper trades)"
+            } else {
+                ""
+            };
+            let _ = writeln!(out, "| Market Regime | {}{bypass} |", regime.status.label());
             for (label, change) in [
                 ("Broad Index 24h", regime.market.short_pct),
                 ("Broad Index 7d", regime.market.long_pct),
@@ -233,8 +241,13 @@ impl PegBidDashboard {
             for row in &self.locked_inventory {
                 let _ = writeln!(
                     out,
-                    "| {} | {:?} | {} | {} | {} | {} | {} |",
+                    "| {}{} | {:?} | {} | {} | {} | {} | {} |",
                     escape_md_cell(&row.position_id),
+                    if row.regime_bypassed {
+                        " (warm-up)"
+                    } else {
+                        ""
+                    },
                     row.platform,
                     escape_md_cell(&row.item),
                     row.quantity,
@@ -400,9 +413,9 @@ pub fn run_peg_bid_engine(
         simulator.advance_venue_accounts(now)?;
         last_now = Some(now);
         let regime = market_regime.map(|model| model.at(now));
-        let risk_on = regime
-            .as_ref()
-            .is_none_or(|regime| regime.state.status == RegimeStatus::RiskOn);
+        let risk_on = regime.as_ref().is_none_or(|regime| {
+            regime.state.status == RegimeStatus::RiskOn || regime.state.gate_bypassed
+        });
         if let Some(regime) = &regime {
             let status = regime.state.status;
             if last_status != Some(status) && status == RegimeStatus::InsufficientHistory {
@@ -619,6 +632,8 @@ pub fn run_peg_bid_engine(
                 cost_basis: pos.cost_basis,
                 locked_until: pos.locked_until,
                 remaining_lock_secs: rem.num_seconds().max(0),
+                regime_bypassed: market_regime
+                    .is_some_and(|regime| regime.bypassed_at(pos.acquired_at)),
             })
             .collect(),
         None => Vec::new(),

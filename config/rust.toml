@@ -9,6 +9,9 @@ max_price_age_hours = 24
 short_loss_pct = 3.0
 long_loss_pct = 8.0
 item_underperformance_pct = 5.0 # Maximum 24h shortfall vs. the broad index, in percentage points.
+# Mock warm-up: until the indexes have 24h/7d anchors, let dip entries and peg bids through
+# instead of failing closed. Downtrends still block; those trades are tagged "warm-up".
+trade_without_history = true
 
 [relist]
 cross_venue = true

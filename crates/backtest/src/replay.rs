@@ -616,6 +616,7 @@ impl<F: FillModel> Backtester<F> {
                 locked_until: lot.position.locked_until,
                 closed_at: now,
                 duration_secs: (now - lot.position.acquired_at).num_seconds(),
+                regime_bypassed: false,
             });
 
             lot.position.quantity -= take;

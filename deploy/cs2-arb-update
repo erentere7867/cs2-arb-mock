@@ -32,16 +32,27 @@ target_dir=$(jq -er '.target_directory' <<< "$metadata")
 dashboard=$(jq -r 'any(.packages[].targets[]; .name == "cs2-arb-dashboard" and (.kind | index("bin") != null))' <<< "$metadata")
 bins=(--bin cs2-arb)
 units=(cs2-arb-watch.service cs2-arb-mock@cs2.service cs2-arb-mock@rust.service)
-for feed in cs2-arb-skinport-feed@cs2.service cs2-arb-skinport-feed@rust.service; do
-    if systemctl is-enabled --quiet "$feed"; then
-        units+=("$feed")
-    fi
-done
 if [[ $dashboard == true ]]; then
     bins+=(--bin cs2-arb-dashboard)
     units+=(cs2-arb-dashboard.service)
 fi
 "$cargo" build --locked --release "${bins[@]}"
+# Restart enabled feed recorders only on releases that have them; stop them on a
+# rollback to an older release, whose CLI has no `skinport-feed`.
+feeds=(cs2-arb-skinport-feed@cs2.service cs2-arb-skinport-feed@rust.service)
+if "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
+    for feed in "${feeds[@]}"; do
+        if systemctl is-enabled --quiet "$feed"; then
+            units+=("$feed")
+        fi
+    done
+else
+    for feed in "${feeds[@]}"; do
+        if systemctl is-active --quiet "$feed"; then
+            sudo systemctl stop "$feed"
+        fi
+    done
+fi
 
 stage=$(mktemp -d "$data/releases/.stage.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT

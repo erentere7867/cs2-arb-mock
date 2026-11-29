@@ -136,12 +136,14 @@ impl PegBidConfig {
             return bad("ask_only_exit_haircut_pct must be finite and in [0, 100)");
         }
         if self.allowed_platforms.is_empty()
-            || self
-                .allowed_platforms
-                .iter()
-                .any(|platform| !matches!(platform, Platform::CsFloat | Platform::Waxpeer))
+            || self.allowed_platforms.iter().any(|platform| {
+                !matches!(
+                    platform,
+                    Platform::CsFloat | Platform::Waxpeer | Platform::DMarket
+                )
+            })
         {
-            return bad("allowed_platforms must contain only CSFloat or Waxpeer");
+            return bad("allowed_platforms must contain only CSFloat, Waxpeer or DMarket");
         }
         Ok(())
     }

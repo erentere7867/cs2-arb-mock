@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use cs2_arb_core::{
     Error, FloatBucket, ItemId, MarketEvent, Money, Order, OrderSide, Platform, PriceSnapshot,
     Result, Sale,
@@ -78,6 +78,41 @@ pub struct DipConfig {
     pub per_platform: bool,
     /// Baseline statistic. Default [`DipBaseline::Raw`].
     pub baseline: DipBaseline,
+    /// A recurring update window on the first Thursday of every month, for games whose
+    /// updates follow a fixed schedule instead of a watched branch. Default none.
+    pub monthly_update: Option<MonthlyUpdateWindow>,
+}
+
+/// Opens a dip window at `open_utc_hour` on the first Thursday of each month for
+/// `window_hours`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonthlyUpdateWindow {
+    pub open_utc_hour: u32,
+    pub window_hours: i64,
+}
+
+impl MonthlyUpdateWindow {
+    fn start_in(&self, year: i32, month: u32) -> Option<DateTime<Utc>> {
+        let first = NaiveDate::from_ymd_opt(year, month, 1)?;
+        let offset =
+            (7 + Weekday::Thu.num_days_from_monday() - first.weekday().num_days_from_monday()) % 7;
+        let day = first + Duration::days(i64::from(offset));
+        Some(day.and_hms_opt(self.open_utc_hour, 0, 0)?.and_utc())
+    }
+
+    pub fn covers(&self, at: DateTime<Utc>) -> bool {
+        let (year, month) = (at.year(), at.month());
+        let previous = if month == 1 {
+            (year - 1, 12)
+        } else {
+            (year, month - 1)
+        };
+        [(year, month), previous].into_iter().any(|(y, m)| {
+            self.start_in(y, m)
+                .is_some_and(|start| start <= at && at < start + Duration::hours(self.window_hours))
+        })
+    }
 }
 
 impl Default for DipConfig {
@@ -98,6 +133,7 @@ impl Default for DipConfig {
             branches: None,
             per_platform: true,
             baseline: DipBaseline::Raw,
+            monthly_update: None,
         }
     }
 }
@@ -131,6 +167,11 @@ impl DipConfig {
         }
         if matches!(self.branch_update_window_hours, Some(h) if h <= 0) {
             return bad("branch_update_window_hours must be > 0");
+        }
+        if let Some(window) = &self.monthly_update {
+            if window.open_utc_hour > 23 || !(1..=24 * 28).contains(&window.window_hours) {
+                return bad("monthly_update needs open_utc_hour <= 23 and window_hours in 1..=672");
+            }
         }
         Ok(())
     }
@@ -227,6 +268,7 @@ pub struct EventWindows {
     windows: Vec<Window>,
     branch_update_window: Option<Duration>,
     branches: Option<Vec<String>>,
+    monthly_update: Option<MonthlyUpdateWindow>,
 }
 
 impl EventWindows {
@@ -235,6 +277,7 @@ impl EventWindows {
             windows: Vec::new(),
             branch_update_window: config.branch_update_window_hours.map(Duration::hours),
             branches: config.branches.clone(),
+            monthly_update: config.monthly_update.clone(),
         }
     }
 
@@ -292,9 +335,13 @@ impl EventWindows {
 
     /// Whether any window covers `at` (start inclusive, end exclusive).
     pub fn is_active(&self, at: DateTime<Utc>) -> bool {
-        self.windows
-            .iter()
-            .any(|w| w.start <= at && w.end.is_none_or(|end| at < end))
+        self.monthly_update
+            .as_ref()
+            .is_some_and(|window| window.covers(at))
+            || self
+                .windows
+                .iter()
+                .any(|w| w.start <= at && w.end.is_none_or(|end| at < end))
     }
 
     /// Drops windows that ended before `before`.
@@ -625,6 +672,28 @@ mod tests {
     use cs2_arb_core::WearTier;
 
     use super::*;
+
+    #[test]
+    fn monthly_update_window_opens_on_the_first_thursday() {
+        let window = MonthlyUpdateWindow {
+            open_utc_hour: 18,
+            window_hours: 72,
+        };
+        let at = |d, h| Utc.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+        assert!(!window.covers(at(3, 17)));
+        assert!(window.covers(at(3, 18)));
+        assert!(window.covers(at(6, 17)));
+        assert!(!window.covers(at(6, 18)));
+        // September 2026's window (opened on the 3rd) still covers October 1 before 18:00.
+        let long = MonthlyUpdateWindow {
+            open_utc_hour: 18,
+            window_hours: 24 * 28,
+        };
+        assert!(long.covers(Utc.with_ymd_and_hms(2026, 10, 1, 12, 0, 0).unwrap()));
+        // January 2027 starts on a Friday, so its first Thursday is the 7th.
+        assert!(!window.covers(Utc.with_ymd_and_hms(2027, 1, 7, 17, 0, 0).unwrap()));
+        assert!(window.covers(Utc.with_ymd_and_hms(2027, 1, 7, 18, 0, 0).unwrap()));
+    }
 
     fn t0() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2025, 1, 1, 12, 0, 0).unwrap()

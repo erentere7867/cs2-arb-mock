@@ -343,7 +343,9 @@ pub fn run_peg_bid_engine(
 
     let mut times: BTreeSet<DateTime<Utc>> = BTreeSet::new();
     times.extend(sorted_snapshots.iter().map(|s| s.observed_at));
-    times.extend(cleared_listings.iter().map(|poll| poll.at));
+    let cleared_times: std::collections::HashSet<DateTime<Utc>> =
+        cleared_listings.iter().map(|poll| poll.at).collect();
+    times.extend(cleared_times.iter().copied());
     times.extend(sorted_sales.iter().map(|s| s.sold_at));
     times.extend(sorted_bids.iter().map(|b| b.observed_at));
     times.extend(bid_refreshes.iter().map(|refresh| refresh.at));
@@ -366,6 +368,7 @@ pub fn run_peg_bid_engine(
             .get(snap_idx)
             .is_some_and(|s| s.observed_at == now);
         let market_tick = snapshot_tick
+            || cleared_times.contains(&now)
             || sorted_sales.get(sale_idx).is_some_and(|s| s.sold_at == now)
             || sorted_bids
                 .get(bid_idx)

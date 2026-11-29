@@ -1,0 +1,84 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+class Element {
+  constructor(tagName) {
+    this.tagName = tagName;
+    this.children = [];
+  }
+  append(child) {
+    this.children.push(child);
+  }
+}
+
+const context = vm.createContext({
+  URL,
+  AbortSignal,
+  HTMLElement: Element,
+  document: {
+    createElement: name => new Element(name),
+    querySelector: () => new Element("div"),
+    querySelectorAll: () => [],
+  },
+  fetch: () => new Promise(() => {}),
+});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "src/dashboard.js"), "utf8"), context);
+const { marketplaceUrl, safeMarketUrl, itemLink, linkItemRows } = context;
+
+test("prefers supported external listing IDs, never synthetic IDs", () => {
+  assert.equal(marketplaceUrl("cs2", "CsFloat", "Redline", "csfloat:123456789"),
+    "https://csfloat.com/item/123456789");
+  const offer = "8651836f-8df6-4430-9d92-107334869e51";
+  assert.equal(marketplaceUrl("rust", "DMarket", "Alien Red", "dmarket:" + offer),
+    "https://dmarket.com/ingame-items/item-list/rust-skins?userOfferId=" + offer);
+  assert.equal(marketplaceUrl("cs2", "CSFloat", "Redline", "csfloat:123/abc"),
+    "https://csfloat.com/search?market_hash_name=Redline");
+  assert.equal(marketplaceUrl("cs2", "CSFloat", "Redline", "quote-1"),
+    "https://csfloat.com/search?market_hash_name=Redline");
+});
+
+test("builds per-game item searches and Steam fallback URLs", () => {
+  const item = "AK-47 | Redline (Field-Tested)";
+  const encoded = "AK-47%20%7C%20Redline%20(Field-Tested)";
+  assert.equal(marketplaceUrl("cs2", "DMarket", item),
+    "https://dmarket.com/ingame-items/item-list/csgo-skins?title=" + encoded);
+  assert.equal(marketplaceUrl("cs2", "Skinport", item), "https://skinport.com/market?search=" + encoded);
+  assert.equal(marketplaceUrl("rust", "Skinport", "Alien Red"), "https://skinport.com/rust/market?search=Alien%20Red");
+  assert.equal(marketplaceUrl("cs2", "Waxpeer", item), "https://waxpeer.com/ak-47-redline-field-tested/item");
+  assert.equal(marketplaceUrl("rust", "Waxpeer", "Alien Red"), "https://waxpeer.com/rust/alien-red/item");
+  assert.equal(marketplaceUrl("cs2", "other", item), "https://steamcommunity.com/market/listings/730/" + encoded);
+  assert.equal(marketplaceUrl("rust", "CSFloat", "Alien Red"), "https://steamcommunity.com/market/listings/252490/Alien%20Red");
+});
+
+test("rejects non-web URLs, unapproved hosts and disguised destinations", () => {
+  assert.equal(safeMarketUrl("http://skinport.com/market"), "http://skinport.com/market");
+  for (const url of [
+    "javascript:alert(1)", "ftp://csfloat.com/item/1", "//csfloat.com",
+    "https://csfloat.com.evil.example/", "https://csfloat.com@evil.example/",
+    "https://evil.example@csfloat.com/", "https://csfloat.com:1234/",
+  ]) {
+    assert.equal(safeMarketUrl(url), null, url);
+  }
+});
+
+test("renders markup-like item names as literal text and supports legacy report rows", () => {
+  const name = '<img src=x onerror="alert(1)"> & | # /';
+  const link = itemLink("cs2", "CSFloat", name);
+  assert.equal(link.tagName, "a");
+  assert.equal(link.textContent, name);
+  assert.equal(link.innerHTML, undefined);
+  assert.equal(link.target, "_blank");
+  assert.equal(link.rel, "noopener noreferrer");
+  const url = new URL(link.href);
+  assert.equal(url.hostname, "csfloat.com");
+  assert.equal(url.searchParams.get("market_hash_name"), name);
+  assert.equal(url.hash, "");
+
+  const [[trade]] = linkItemRows("cs2", ["Item", "Buy", "Sell"], [["Redline", "Skinport", "CsFloat"]]);
+  assert.equal(trade.href, "https://skinport.com/market?search=Redline");
+  const [[, bid]] = linkItemRows("rust", ["Platform", "Item", "Bid"], [["Waxpeer", "Alien Red", "$9"]]);
+  assert.equal(bid.href, "https://waxpeer.com/rust/alien-red/item");
+});

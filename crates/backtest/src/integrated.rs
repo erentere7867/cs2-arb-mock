@@ -297,6 +297,19 @@ impl FillModel for SimFillModel<'_> {
         Ok(())
     }
 
+    fn filled_listing_ids(&self, strategy: &str, fill: &Fill) -> Vec<String> {
+        self.sessions
+            .borrow()
+            .get(strategy)
+            .and_then(|session| session.executor.portfolio().ledger().last())
+            .filter(|entry| entry.order_id == fill.order.id)
+            .into_iter()
+            .flat_map(|entry| &entry.listings)
+            .filter(|(id, _)| !id.starts_with("quote-"))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     fn fill(
         &self,
         _: &Order,

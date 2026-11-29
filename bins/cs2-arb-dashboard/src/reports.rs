@@ -12,6 +12,7 @@ const SUMMARY: &str = "## Summary";
 const PEG: &str = "### Realized Buy-Order P&L";
 const ACTIVE_BIDS: &str = "### Active Mock Bids";
 const LOCKED_INVENTORY: &str = "### Locked Inventory";
+const ITEM_DECISIONS: [&str; 2] = ["## Mock Buy Decisions", "### Mock Bid & Relist Decisions"];
 
 #[derive(Default, Serialize)]
 struct Pnl {
@@ -39,6 +40,7 @@ struct Latest {
     peg: BTreeMap<String, String>,
     active_bids: Option<ReportTable>,
     locked_inventory: Option<ReportTable>,
+    item_decisions: Vec<ReportTable>,
     markdown: String,
 }
 
@@ -99,6 +101,10 @@ pub fn read_game(path: &Path) -> GameReports {
                     .collect(),
                 active_bids: parse_detail(&markdown, ACTIVE_BIDS),
                 locked_inventory: parse_detail(&markdown, LOCKED_INVENTORY),
+                item_decisions: ITEM_DECISIONS
+                    .iter()
+                    .filter_map(|section| parse_detail(&markdown, section))
+                    .collect(),
                 strategies,
                 markdown,
             });
@@ -240,6 +246,37 @@ fn money(raw: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_decisions_with_optional_listing_ids_in_latest_report() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("20261127T051211.123456789Z.md"),
+            r"## Mock Buy Decisions
+
+| Action | Platform | Item | Listing ID |
+| --- | --- | --- | --- |
+| Buy | CSFloat | <b>AK-47</b> \| Redline | csfloat:123 |
+
+### Mock Bid & Relist Decisions
+
+| Action | Platform | Item | Listing ID |
+| --- | --- | --- | --- |
+| Relist | Waxpeer | Alien Red | |
+",
+        )
+        .unwrap();
+        let latest = read_game(dir.path()).latest.unwrap();
+        assert_eq!(latest.item_decisions.len(), 2);
+        assert_eq!(
+            latest.item_decisions[0].rows[0],
+            ["Buy", "CSFloat", "<b>AK-47</b> | Redline", "csfloat:123"]
+        );
+        assert_eq!(
+            latest.item_decisions[1].rows[0],
+            ["Relist", "Waxpeer", "Alien Red", ""]
+        );
+    }
 
     #[test]
     fn parses_peg_detail_tables_with_escaped_item_names() {

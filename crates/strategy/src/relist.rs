@@ -376,13 +376,12 @@ impl RelistEngine {
         snapshots: &[PriceSnapshot],
         fees: &FeeSchedules,
         now: DateTime<Utc>,
-    ) -> Result<()> {
+    ) -> Result<Vec<Order>> {
         if self.config.instant_sale {
             self.transition_expired_locks(now);
-            return Ok(());
+            return Ok(Vec::new());
         }
-        self.advance(sales, snapshots, fees, now, false)?;
-        Ok(())
+        Ok(self.advance(sales, snapshots, fees, now, false)?.listed_orders)
     }
 
     fn advance(

@@ -40,6 +40,7 @@ button[aria-pressed="true"] { border-color: #3a7c74; background: #183832; color:
 table { width: 100%; border-collapse: collapse; font-size: .83rem; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; }
 th { color: var(--muted); font-weight: 650; }
+a { color: var(--accent); text-underline-offset: .18em; }
 tr:last-child td { border-bottom: 0; }
 .chart { display: block; width: 100%; max-height: 208px; margin: 8px 0 0; overflow: visible; }
 .chart text { fill: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }

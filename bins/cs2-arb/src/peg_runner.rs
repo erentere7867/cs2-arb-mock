@@ -5,6 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use chrono::{DateTime, Duration, Utc};
+use cs2_arb_backtest::report::{
+    escape_md_cell, write_item_decisions, DecisionAction, ItemDecision, ItemDecisions,
+};
 use cs2_arb_core::{
     BuyOrder, FeeSchedules, FloatBucket, ItemId, Money, Order, Platform, PriceSnapshot, Result,
     Sale, SimulationMode,
@@ -49,6 +52,8 @@ pub struct PegBidDashboard {
     pub locked_inventory: Vec<LockedInventoryRow>,
     pub ready_to_sell_count: usize,
     pub active_asks_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub item_decisions: Vec<ItemDecision>,
     pub bids_placed: usize,
     pub bids_filled: usize,
     pub realized_sales: Vec<RealizedRelistSale>,
@@ -391,6 +396,11 @@ impl PegBidDashboard {
             );
         }
 
+        write_item_decisions(
+            &mut out,
+            "### Mock Bid & Relist Decisions",
+            &self.item_decisions,
+        );
         let _ = writeln!(out, "\n### Active Mock Bids\n");
         if self.active_mock_bids.is_empty() {
             let _ = writeln!(out, "_None_\n");
@@ -617,6 +627,8 @@ pub fn run_peg_bid_engine(
     let mut refresh_idx = 0usize;
     let mut bids_placed = 0usize;
     let mut bids_filled = 0usize;
+    let mut bid_decisions = ItemDecisions::default();
+    let mut relist_decisions = ItemDecisions::default();
     let mut last_now = None;
     let mut latest_prices: HashMap<(Platform, ItemId, Option<FloatBucket>), Money> = HashMap::new();
     let mut accounted_fee_losses = Money(0);
@@ -651,12 +663,14 @@ pub fn run_peg_bid_engine(
         // Transition any lots whose 7-day lock expired before `now` so they are
         // listed at `locked_until` before crossing prints at `now` are evaluated.
         for unlock_at in relist.pending_unlocks_before(now) {
-            relist.list_at_unlock(
+            for order in relist.list_at_unlock(
                 &sorted_sales[..sale_idx],
                 &sorted_snapshots[..snap_idx],
                 fees,
                 unlock_at,
-            )?;
+            )? {
+                relist_decisions.record(order.platform, &order.item, []);
+            }
         }
 
         simulator.advance_venue_accounts(now)?;
@@ -797,7 +811,11 @@ pub fn run_peg_bid_engine(
             fees,
             now,
         )?;
+        for order in &relist_step.listed_orders {
+            relist_decisions.record(order.platform, &order.item, []);
+        }
         for settled in &relist_step.realized_sales {
+            relist_decisions.record(settled.platform, &settled.item, []);
             match simulator.settle_relist_sale(
                 &settled.position_id,
                 settled.platform,
@@ -866,6 +884,7 @@ pub fn run_peg_bid_engine(
                     });
                 }
                 bids_placed += 1;
+                bid_decisions.record(order.platform, &order.item, []);
                 if let Some(expiry) = resting_ttl.and_then(|ttl| now.checked_add_signed(ttl)) {
                     if Some(expiry) <= replay_end {
                         times.insert(expiry);
@@ -933,6 +952,11 @@ pub fn run_peg_bid_engine(
         locked_inventory,
         ready_to_sell_count: relist.ready_to_sell().len(),
         active_asks_count: relist.active_asks().len(),
+        item_decisions: bid_decisions
+            .into_rows(DecisionAction::Bid)
+            .into_iter()
+            .chain(relist_decisions.into_rows(DecisionAction::Relist))
+            .collect(),
         bids_placed,
         bids_filled,
         realized_sales: relist
@@ -1044,10 +1068,6 @@ fn format_money(money: Money) -> String {
     let sign = if money.0 < 0 { "-" } else { "" };
     let abs = money.0.unsigned_abs();
     format!("{sign}${}.{:02}", abs / 100, abs % 100)
-}
-
-fn escape_md_cell(value: &str) -> String {
-    value.replace('|', "\\|")
 }
 
 fn money_is_zero(money: &Money) -> bool {
@@ -1436,6 +1456,18 @@ mod tests {
         assert_eq!(final_dashboard.bids_filled, 1);
         assert_eq!(final_dashboard.locked_inventory.len(), 0);
         assert_eq!(final_dashboard.realized_sales.len(), 1);
+        let item_name = item().market_hash_name;
+        assert_eq!(
+            final_dashboard
+                .item_decisions
+                .iter()
+                .map(|row| (row.action, row.platform, row.item.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (DecisionAction::Bid, Platform::CsFloat, item_name.as_str()),
+                (DecisionAction::Relist, Platform::CsFloat, item_name.as_str()),
+            ]
+        );
         // Gross $100.00 - 2% CSFloat seller fee ($2.00) = $98.00 net proceeds.
         // Cost basis = $85.01 -> realized net P&L = $12.99 (1_299c).
         assert_eq!(final_dashboard.realized_buy_order_pnl, Money(1_299));

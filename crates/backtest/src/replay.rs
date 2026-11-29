@@ -11,7 +11,8 @@ use cs2_arb_core::{
 
 use crate::fill::{FillModel, FillOutcome, SnapshotFillModel};
 use crate::report::{
-    PerformanceReport, ReplayWindow, StrategyStats, TradeRecord, REPORT_DISCLAIMER,
+    DecisionAction, ItemDecisions, PerformanceReport, ReplayWindow, StrategyStats, TradeRecord,
+    REPORT_DISCLAIMER,
 };
 use crate::strategies::{DipStrategy, SpreadStrategy};
 
@@ -321,6 +322,7 @@ impl<F: FillModel> Backtester<F> {
         events.sort_by_key(event_time);
 
         let mut books: Vec<Book> = strategies.iter().map(|_| Book::default()).collect();
+        let mut buys = ItemDecisions::default();
         let mut latest: HashMap<QuoteKey, PriceSnapshot> = HashMap::new();
         let mut steps = 0u32;
         let mut delivered = 0usize;
@@ -374,7 +376,7 @@ impl<F: FillModel> Backtester<F> {
                         strategy.on_reject(&order, reason);
                         continue;
                     }
-                    self.book_execution(strategy.as_mut(), book, &order, &view)?;
+                    self.book_execution(strategy.as_mut(), book, &order, &view, &mut buys)?;
                 }
                 if !market_tick {
                     continue;
@@ -387,6 +389,9 @@ impl<F: FillModel> Backtester<F> {
                 let orders = strategy.on_step(&view)?;
                 for order in orders {
                     book.submitted += 1;
+                    if order.side == OrderSide::Buy {
+                        buys.record(order.platform, &order.item, []);
+                    }
                     if book.pending.values().flatten().any(|pending| {
                         pending.side == order.side
                             && pending.item == order.item
@@ -403,7 +408,7 @@ impl<F: FillModel> Backtester<F> {
                             times.insert(at);
                         }
                     } else {
-                        self.book_execution(strategy.as_mut(), book, &order, &view)?;
+                        self.book_execution(strategy.as_mut(), book, &order, &view, &mut buys)?;
                     }
                 }
             }
@@ -423,7 +428,7 @@ impl<F: FillModel> Backtester<F> {
             events_delivered: delivered as u32,
             events_total: events.len() as u32,
         };
-        self.build_report(window, strategies, &books, &latest)
+        self.build_report(window, strategies, &books, &latest, buys)
     }
 
     fn book_execution(
@@ -432,10 +437,18 @@ impl<F: FillModel> Backtester<F> {
         book: &mut Book,
         order: &Order,
         view: &MarketView<'_>,
+        buys: &mut ItemDecisions,
     ) -> Result<()> {
         match self.execute(strategy.name(), book, order, view.latest, view.now)? {
             Ok(fill) => {
                 self.fill_model.after_fill(strategy.name(), view, &fill)?;
+                if order.side == OrderSide::Buy {
+                    buys.record(
+                        order.platform,
+                        &order.item,
+                        self.fill_model.filled_listing_ids(strategy.name(), &fill),
+                    );
+                }
                 book.filled += 1;
                 tracing::debug!(strategy = strategy.name(), order = %order.id, side = ?order.side, price = fill.unit_price.0, "simulated fill");
                 strategy.on_fill(&fill);
@@ -689,6 +702,7 @@ impl<F: FillModel> Backtester<F> {
         strategies: &[Box<dyn StrategyAdapter + '_>],
         books: &[Book],
         latest: &HashMap<QuoteKey, PriceSnapshot>,
+        buys: ItemDecisions,
     ) -> Result<PerformanceReport> {
         let mut per_strategy = Vec::with_capacity(books.len());
         let mut all_trades: Vec<TradeRecord> = Vec::new();
@@ -750,6 +764,7 @@ impl<F: FillModel> Backtester<F> {
             totals,
             strategies: per_strategy,
             trades: all_trades,
+            item_decisions: buys.into_rows(DecisionAction::Buy),
             unverified_platform_assumptions: Vec::new(),
             transfer_fees_paid: strategies
                 .iter()
@@ -1834,7 +1849,23 @@ mod tests {
             (snap(Platform::DMarket, 7, 1130), 2, 140),
         ];
         let snapshots = rows.clone().map(|(quote, _, _)| quote);
-        let depth = depth_with_snapshots(&rows);
+        let mut depth = depth_with_snapshots(&rows);
+        let entry = &snapshots[0];
+        depth.replace_listings(
+            entry.observed_at,
+            entry.platform,
+            entry.item.clone(),
+            vec![cs2_arb_core::Listing {
+                id: "csfloat:123456789".into(),
+                platform: entry.platform,
+                item: entry.item.clone(),
+                price: entry.price,
+                quantity: 2,
+                float_value: Some(0.18),
+                observed_at: entry.observed_at,
+                trade_locked_until: None,
+            }],
+        );
         let strategies = || -> Vec<Box<dyn StrategyAdapter>> {
             vec![Box::new(SpreadAdapter::new(SpreadConfig {
                 annual_opportunity_rate_pct: 0.0,
@@ -1851,6 +1882,11 @@ mod tests {
         )
         .run(SimulationMode, &snapshots, &[], &mut strategies())
         .unwrap();
+        assert!(snapshot.item_decisions[0].listing_ids.is_empty());
+        assert_eq!(
+            cli.item_decisions[0].listing_ids,
+            BTreeSet::from(["csfloat:123456789".into()])
+        );
         for report in [snapshot, cli] {
             assert_eq!(report.trades.len(), 1);
             let trade = &report.trades[0];

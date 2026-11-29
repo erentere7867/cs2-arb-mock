@@ -781,6 +781,13 @@ pub fn run_peg_bid_engine(
                     );
                 }
             }
+            reach.sync(
+                simulator
+                    .active_bids()
+                    .into_iter()
+                    .map(|bid| (&bid.order, bid.placed_at)),
+                now,
+            );
             sale_idx += 1;
         }
 

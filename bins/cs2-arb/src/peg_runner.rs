@@ -343,6 +343,7 @@ pub fn run_peg_bid_engine(
 
     let mut times: BTreeSet<DateTime<Utc>> = BTreeSet::new();
     times.extend(sorted_snapshots.iter().map(|s| s.observed_at));
+    times.extend(cleared_listings.iter().map(|poll| poll.at));
     times.extend(sorted_sales.iter().map(|s| s.sold_at));
     times.extend(sorted_bids.iter().map(|b| b.observed_at));
     times.extend(bid_refreshes.iter().map(|refresh| refresh.at));

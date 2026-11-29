@@ -786,7 +786,10 @@ pub fn price_step(platform: Platform, price: Money) -> i64 {
 pub fn outbid_price(platform: Platform, top: Money, increment: Money) -> Result<Money> {
     let candidate = top.checked_add(increment)?;
     let step = price_step(platform, candidate);
-    Ok(Money((candidate.0 + step - 1).div_euclid(step) * step))
+    match candidate.0.rem_euclid(step) {
+        0 => Ok(candidate),
+        rem => candidate.checked_add(Money(step - rem)),
+    }
 }
 
 /// Highest venue-valid price at or below `price`.

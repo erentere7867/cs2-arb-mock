@@ -104,6 +104,7 @@ def main() -> int:
         spread_cfg.get("risk_sigma_multiple", 0.0)
     ) * float(spread_cfg.get("daily_volatility_pct", 0.0)) * math.sqrt(hold_days)
     carry = float(spread_cfg.get("annual_opportunity_rate_pct", 10.0)) / 100.0 * hold_days / 365.0
+    min_net_profit = int(spread_cfg.get("min_net_profit", 50))
 
     sp_items = cached(args.out / "skinport_items.json", SKINPORT_ITEMS)
     sp_sales = cached(args.out / "skinport_sales.json", SKINPORT_SALES)
@@ -140,7 +141,9 @@ def main() -> int:
             ("waxpeer", wx_ask, "skinport", sp_ask),
         ):
             cost = venues[buy_venue].buy_cost(buy_ask)
-            required = cost * (carry + hurdle_pct / 100.0)
+            # The engine requires the larger of the absolute floor and the percentage hurdle,
+            # after carry.
+            required = cost * carry + max(min_net_profit, cost * hurdle_pct / 100.0)
             ask_net = venues[sell_venue].sell_proceeds(sell_ask - 1) - cost
             row = {
                 "item": name,

@@ -486,11 +486,18 @@ impl PegBidStrategy {
             ));
         };
 
-        let target_bid = top_bid.price.checked_add(self.config.bid_increment)?;
+        let target_bid = outbid_price(platform, top_bid.price, self.config.bid_increment)?;
         let proposed_bid = if target_bid <= effective_ceiling {
             target_bid
         } else if self.config.lower_to_ceiling {
-            effective_ceiling
+            let floored = floor_to_price_step(platform, effective_ceiling);
+            if floored.0 <= 0 {
+                self.active_bids.remove(&key);
+                return Ok(PegBidDecision::Skipped(
+                    PegBidSkipReason::NoProfitableCeiling,
+                ));
+            }
+            floored
         } else {
             self.active_bids.remove(&key);
             return Ok(PegBidDecision::Skipped(
@@ -672,7 +679,7 @@ impl PegBidStrategy {
             let target_exceeds_ceiling =
                 if let (Some(ceiling), Some(top)) = (ceiling, self.fresh_top_bid(key, now)) {
                     !self.config.lower_to_ceiling
-                        && top.price.checked_add(self.config.bid_increment)? > ceiling
+                        && outbid_price(*platform, top.price, self.config.bid_increment)? > ceiling
                 } else {
                     false
                 };
@@ -757,6 +764,35 @@ impl PegBidStrategy {
         self.window_prices(&self.ask_history, platform, item, float_bucket, now)
             .len()
     }
+}
+/// Smallest price step a venue accepts at `price`, in cents. Waxpeer buy orders must be a
+/// multiple of a step that grows with the price (POST /v2/create-buy-order,
+/// https://docs.waxpeer.com/openapi.json); other venues take any cent.
+pub fn price_step(platform: Platform, price: Money) -> i64 {
+    match platform {
+        Platform::Waxpeer => match price.0 {
+            ..500 => 1,
+            500..1_000 => 5,
+            1_000..10_000 => 10,
+            10_000..50_000 => 100,
+            50_000..100_000 => 500,
+            _ => 1_000,
+        },
+        _ => 1,
+    }
+}
+
+/// Lowest venue-valid price at least `increment` above `top`.
+pub fn outbid_price(platform: Platform, top: Money, increment: Money) -> Result<Money> {
+    let candidate = top.checked_add(increment)?;
+    let step = price_step(platform, candidate);
+    Ok(Money((candidate.0 + step - 1).div_euclid(step) * step))
+}
+
+/// Highest venue-valid price at or below `price`.
+pub fn floor_to_price_step(platform: Platform, price: Money) -> Money {
+    let step = price_step(platform, price);
+    Money(price.0.div_euclid(step) * step)
 }
 
 /// Computes the exact integer-cent upper bound on a unit bid such that:
@@ -1078,6 +1114,34 @@ mod tests {
         assert_eq!(active.rolling_median, Money(10_000));
         assert!(active.expected_net_margin_pct >= 7.0);
         assert!(active.order.limit_price <= active.effective_ceiling);
+    }
+
+    #[test]
+    fn waxpeer_bids_land_on_its_price_steps() {
+        let wax = Platform::Waxpeer;
+        assert_eq!(outbid_price(wax, Money(499), Money(1)).unwrap(), Money(500));
+        assert_eq!(
+            outbid_price(wax, Money(1600), Money(1)).unwrap(),
+            Money(1610)
+        );
+        assert_eq!(
+            outbid_price(wax, Money(1372), Money(1)).unwrap(),
+            Money(1380)
+        );
+        assert_eq!(
+            outbid_price(wax, Money(9_995), Money(1)).unwrap(),
+            Money(10_000)
+        );
+        assert_eq!(
+            outbid_price(wax, Money(11_801), Money(1)).unwrap(),
+            Money(11_900)
+        );
+        assert_eq!(floor_to_price_step(wax, Money(1948)), Money(1940));
+        assert_eq!(floor_to_price_step(wax, Money(504)), Money(500));
+        assert_eq!(
+            outbid_price(Platform::DMarket, Money(1600), Money(1)).unwrap(),
+            Money(1601)
+        );
     }
 
     #[test]

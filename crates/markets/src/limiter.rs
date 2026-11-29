@@ -121,6 +121,8 @@ struct PersistedWindowState {
     sent_ms: Vec<i64>,
     #[serde(default)]
     blocked_until_ms: Option<i64>,
+    #[serde(default)]
+    max_window_ms: i64,
 }
 
 /// Cross-process sliding-window limiter backed by a lock-protected JSON file.
@@ -247,16 +249,22 @@ fn shared_try_acquire(
         }
         state.blocked_until_ms = None;
     }
-    state
-        .sent_ms
-        .retain(|&ts| now_ms.saturating_sub(ts) < window_ms && ts <= now_ms.saturating_add(60_000));
+    state.max_window_ms = state.max_window_ms.max(window_ms);
+    let retention_ms = state.max_window_ms;
+    state.sent_ms.retain(|&ts| {
+        now_ms.saturating_sub(ts) < retention_ms && ts <= now_ms.saturating_add(60_000)
+    });
     state.sent_ms.sort_unstable();
-    if state.sent_ms.len() < limit.max_requests as usize {
+    let active_start = state
+        .sent_ms
+        .partition_point(|&ts| now_ms.saturating_sub(ts) >= window_ms);
+    let active = &state.sent_ms[active_start..];
+    if active.len() < limit.max_requests as usize {
         state.sent_ms.push(now_ms);
         write_shared_state(path, &state)?;
         return Ok(Ok(()));
     }
-    let oldest = state.sent_ms[0];
+    let oldest = active[0];
     let wait_ms = u64::try_from(oldest.saturating_add(window_ms).saturating_sub(now_ms))
         .unwrap_or(1)
         .max(1);
@@ -355,6 +363,43 @@ mod tests {
         assert_eq!(
             rust.try_acquire().await.unwrap(),
             Err(Duration::from_secs(45))
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_window_limiter_preserves_history_for_longer_window_peers() {
+        let dir = tempfile::tempdir().unwrap();
+        let quota_path = dir.path().join("events.db.skinport-quota.json");
+        let clock = Arc::new(TestClock::new(
+            Utc.with_ymd_and_hms(2026, 11, 29, 12, 0, 0).unwrap(),
+        ));
+        let long = SharedWindowLimiter::new(
+            quota_path.clone(),
+            WindowLimit {
+                max_requests: 2,
+                window: Duration::from_secs(330),
+            },
+            clock.clone(),
+        )
+        .unwrap();
+        let short = SharedWindowLimiter::new(
+            quota_path,
+            WindowLimit {
+                max_requests: 2,
+                window: Duration::from_secs(60),
+            },
+            clock.clone(),
+        )
+        .unwrap();
+
+        long.try_acquire().await.unwrap().unwrap();
+        clock.advance(chrono::Duration::seconds(100));
+        // Short-window caller sees 0 active entries in its 60s window and acquires,
+        // without erasing the 100s-old timestamp the 330s-window caller still needs.
+        short.try_acquire().await.unwrap().unwrap();
+        assert_eq!(
+            long.try_acquire().await.unwrap(),
+            Err(Duration::from_secs(230))
         );
     }
 }

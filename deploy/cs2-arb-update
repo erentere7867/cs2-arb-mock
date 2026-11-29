@@ -73,9 +73,12 @@ if [[ $dashboard == false ]] && systemctl is-active --quiet cs2-arb-dashboard.se
 fi
 sudo systemctl restart "${units[@]}"
 systemctl --no-pager --lines=0 status "${units[@]}"
-if ! systemctl is-enabled --quiet cs2-arb-skinport-feed@cs2.service; then
-    printf '%s\n' 'First Skinport sale feed rollout: install deploy/cs2-arb-skinport-feed@.service, then run' \
-        'sudo systemctl daemon-reload && sudo systemctl enable --now cs2-arb-skinport-feed@cs2 cs2-arb-skinport-feed@rust.'
+if [[ " ${units[*]} " != *" cs2-arb-skinport-feed@cs2.service "* ]] \
+    && "$target_dir/release/cs2-arb" skinport-feed --help > /dev/null 2>&1; then
+    printf '%s\n' 'First Skinport sale feed rollout, from the checkout:' \
+        'sudo install -m 644 deploy/cs2-arb-skinport-feed@.service /etc/systemd/system/' \
+        'sudo install -m 755 deploy/cs2-arb-run deploy/cs2-arb-update /usr/local/bin/' \
+        'sudo systemctl daemon-reload && sudo systemctl enable --now cs2-arb-skinport-feed@cs2 cs2-arb-skinport-feed@rust'
 fi
 if [[ $dashboard == true ]] && ! systemctl is-enabled --quiet cs2-arb-dashboard.service; then
     printf '%s\n' 'First dashboard rollout: run sudo systemctl enable --now cs2-arb-dashboard.' \

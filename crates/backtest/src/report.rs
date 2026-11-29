@@ -38,6 +38,9 @@ pub struct TradeRecord {
     pub closed_at: DateTime<Utc>,
     /// `closed_at - opened_at`, which includes the trade hold.
     pub duration_secs: i64,
+    /// Entered while the regime gate was bypassed for missing history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regime_bypassed: bool,
 }
 
 /// Aggregate statistics for one strategy, or for all strategies combined.
@@ -264,8 +267,9 @@ impl PerformanceReport {
             for t in &self.trades {
                 let _ = writeln!(
                     out,
-                    "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                    "| {}{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                     t.strategy,
+                    if t.regime_bypassed { " (warm-up)" } else { "" },
                     t.item.market_hash_name.replace('|', "\\|"),
                     t.quantity,
                     platform_name(t.buy_platform),

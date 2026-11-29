@@ -13,6 +13,9 @@ pub struct RegimeConfig {
     pub short_loss_pct: f64,
     pub long_loss_pct: f64,
     pub item_underperformance_pct: f64,
+    /// Mock only: allow entries while the indexes lack 24h/7d anchors instead of failing closed.
+    /// Downtrends still block, and affected entries are tagged `regime_bypassed`.
+    pub trade_without_history: bool,
 }
 
 impl Default for RegimeConfig {
@@ -24,6 +27,7 @@ impl Default for RegimeConfig {
             short_loss_pct: 3.0,
             long_loss_pct: 8.0,
             item_underperformance_pct: 5.0,
+            trade_without_history: false,
         }
     }
 }
@@ -60,6 +64,9 @@ pub struct RegimeState {
     pub status: RegimeStatus,
     pub market: IndexReturns,
     pub cases: IndexReturns,
+    /// Insufficient history, but `trade_without_history` lets entries through.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gate_bypassed: bool,
 }
 
 #[derive(Debug)]
@@ -85,6 +92,9 @@ pub struct RegimeAt<'a> {
 
 impl RegimeAt<'_> {
     pub fn allows(&self, item: &ItemId) -> bool {
+        if self.state.gate_bypassed {
+            return true;
+        }
         self.state.status == RegimeStatus::RiskOn
             && self
                 .short_returns
@@ -149,6 +159,11 @@ impl MarketRegime {
             }
         }
         Ok(Self { config, prices })
+    }
+
+    /// Whether an entry at `at` went through only because of `trade_without_history`.
+    pub fn bypassed_at(&self, at: DateTime<Utc>) -> bool {
+        self.config.trade_without_history && self.at(at).state.gate_bypassed
     }
 
     pub fn at(&self, now: DateTime<Utc>) -> RegimeAt<'_> {
@@ -231,6 +246,8 @@ impl MarketRegime {
                 status,
                 market,
                 cases,
+                gate_bypassed: status == RegimeStatus::InsufficientHistory
+                    && self.config.trade_without_history,
             },
             short_returns,
             item_underperformance_pct: self.config.item_underperformance_pct,
@@ -314,6 +331,35 @@ mod tests {
             assert_eq!(regime.state.market.long_pct, Some(long));
             assert!(!regime.allows(&item("Cheap")));
         }
+    }
+
+    #[test]
+    fn trade_without_history_only_bypasses_missing_anchors() {
+        let config = RegimeConfig {
+            trade_without_history: true,
+            ..RegimeConfig::default()
+        };
+        let fresh: Vec<_> = ["One", "Two", "Three"]
+            .into_iter()
+            .map(|name| series(name, 100, 100, 100)[2].clone())
+            .collect();
+        let strict = MarketRegime::new(RegimeConfig::default(), &fresh, &[]).unwrap();
+        assert!(!strict.at(now()).allows(&item("One")));
+        assert!(!strict.bypassed_at(now()));
+        let regime = MarketRegime::new(config.clone(), &fresh, &[]).unwrap();
+        let at = regime.at(now());
+        assert_eq!(at.state.status, RegimeStatus::InsufficientHistory);
+        assert!(at.state.gate_bypassed && at.allows(&item("One")));
+        assert!(regime.bypassed_at(now()));
+
+        let mut falling = Vec::new();
+        for name in ["One", "Two", "Three"] {
+            falling.extend(series(name, 100, 100, 90));
+        }
+        let regime = MarketRegime::new(config, &falling, &[]).unwrap();
+        let at = regime.at(now());
+        assert_eq!(at.state.status, RegimeStatus::MarketDowntrend);
+        assert!(!at.state.gate_bypassed && !at.allows(&item("One")));
     }
 
     #[test]

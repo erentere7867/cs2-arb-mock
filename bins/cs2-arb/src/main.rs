@@ -404,6 +404,13 @@ async fn run(
         history.is_some(),
         Arc::clone(&regime),
     )?;
+    for trade in report
+        .trades
+        .iter_mut()
+        .filter(|trade| trade.strategy == "dip")
+    {
+        trade.regime_bypassed = regime.bypassed_at(trade.opened_at);
+    }
     if audit_enabled || live_platforms.is_some() {
         report.unverified_platform_assumptions = platform_audit::unverified(&audited_markets);
     }
@@ -986,7 +993,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rust_batches_reopen_regime_history_and_stay_closed_until_both_anchors_exist() {
+    async fn rust_batches_reopen_regime_history_and_bypass_the_gate_until_both_anchors_exist() {
+        const WARMUP: &str = "Risk-off: insufficient history (gate bypassed: warm-up paper trades)";
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/prices/snapshot"))
@@ -1019,8 +1027,8 @@ mod tests {
         };
         let now = Utc::now();
         for (prior_day, label, quotes) in [
-            (None, "Risk-off: insufficient history", 1),
-            (Some(7), "Risk-off: insufficient history", 3),
+            (None, WARMUP, 1),
+            (Some(7), WARMUP, 3),
             (Some(1), "Risk-on", 5),
         ] {
             if let Some(days) = prior_day {

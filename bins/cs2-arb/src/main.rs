@@ -29,6 +29,7 @@ mod platform_audit;
 mod watch;
 
 const DEFAULT_DB: &str = "data/events.db";
+const DISABLE_MARKETS_ENV: &str = "CS2_ARB_DISABLE_MARKETS";
 
 #[derive(Parser)]
 #[command(
@@ -53,6 +54,9 @@ enum Command {
         live_market_data: bool,
         #[arg(long, value_enum, requires = "live_market_data")]
         platform: Vec<Market>,
+        /// Live venues to skip (also read comma-separated from `CS2_ARB_DISABLE_MARKETS`).
+        #[arg(long, value_enum, requires = "live_market_data")]
+        disable_platform: Vec<Market>,
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u16).range(1..), requires = "live_market_data")]
         samples: u16,
         #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..), requires = "live_market_data")]
@@ -103,7 +107,7 @@ struct HistoricalArgs {
     through: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Market {
     Skinport,
     Csfloat,
@@ -243,7 +247,17 @@ impl Settings {
         Ok(markets)
     }
 
+    #[cfg(test)]
     fn live_platforms(&self, requested: Vec<Market>, secrets: &Secrets) -> Result<Vec<Platform>> {
+        self.live_platforms_with_disabled(requested, &[], secrets)
+    }
+
+    fn live_platforms_with_disabled(
+        &self,
+        requested: Vec<Market>,
+        disabled: &[Market],
+        secrets: &Secrets,
+    ) -> Result<Vec<Platform>> {
         let auto_dmarket = self.dmarket_if_configured && requested.is_empty();
         let allowlist = self.market_allowlist()?;
         let mut platforms =
@@ -257,17 +271,73 @@ impl Settings {
                 }
             }
         }
+        if !disabled.is_empty() {
+            let disabled_platforms: Vec<Platform> =
+                disabled.iter().copied().map(Platform::from).collect();
+            let mut skipped = Vec::new();
+            platforms.retain(|platform| {
+                if disabled_platforms.contains(platform) {
+                    if !skipped.contains(platform) {
+                        skipped.push(*platform);
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if !skipped.is_empty() {
+                tracing::info!(
+                    ?skipped,
+                    active = ?platforms,
+                    "skipping disabled live markets"
+                );
+            }
+            if platforms.is_empty() {
+                return Err(Error::InvalidConfig("all live markets are disabled".into()));
+            }
+        }
         Ok(platforms)
     }
 }
 
+fn parse_disabled_markets(raw: &str) -> Result<Vec<Market>> {
+    let mut disabled = Vec::new();
+    for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let market = <Market as ValueEnum>::from_str(token, true).map_err(|_| {
+            Error::InvalidConfig(format!(
+                "unknown market '{token}' in {DISABLE_MARKETS_ENV} (expected one of: skinport, csfloat, dmarket, waxpeer)"
+            ))
+        })?;
+        if !disabled.contains(&market) {
+            disabled.push(market);
+        }
+    }
+    Ok(disabled)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
+    if let Command::RunMock {
+        live_market_data: true,
+        ref mut disable_platform,
+        ..
+    } = cli.command
+    {
+        if let Ok(raw) = std::env::var(DISABLE_MARKETS_ENV) {
+            match parse_disabled_markets(&raw) {
+                Ok(parsed) => disable_platform.extend(parsed),
+                Err(err) => {
+                    eprintln!("{err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
     let sources = live::MarketSources {
         secrets: &Secrets::from_env(),
         base_url_override: None,
@@ -312,8 +382,13 @@ async fn run(
         Command::RunMock {
             live_market_data: true,
             platform,
+            disable_platform,
             ..
-        } => Some(settings.live_platforms(platform.clone(), market_sources.secrets)?),
+        } => Some(settings.live_platforms_with_disabled(
+            platform.clone(),
+            disable_platform,
+            market_sources.secrets,
+        )?),
         _ => None,
     };
     let audited_markets = live_platforms.as_deref().unwrap_or(markets).to_vec();
@@ -787,7 +862,7 @@ mod tests {
             .and(path("/v1/items"))
             .and(query_param("app_id", "730"))
             .respond_with(ResponseTemplate::new(403))
-            .expect(1..)
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -1625,5 +1700,112 @@ amount = 100
         );
         let invalid: Settings = toml::from_str("game = 'rust'\nmarkets = ['csfloat']").unwrap();
         assert!(invalid.market_allowlist().is_err());
+    }
+
+    #[test]
+    fn parse_disabled_markets_handles_comma_lists_and_rejects_unknown() {
+        assert_eq!(parse_disabled_markets("").unwrap(), Vec::<Market>::new());
+        assert_eq!(parse_disabled_markets(" , ").unwrap(), Vec::<Market>::new());
+        assert_eq!(
+            parse_disabled_markets("Skinport, waxpeer, skinport").unwrap(),
+            vec![Market::Skinport, Market::Waxpeer]
+        );
+        let err = parse_disabled_markets("skinport,bogus").unwrap_err();
+        assert!(err.to_string().contains("bogus"));
+        assert!(err.to_string().contains(DISABLE_MARKETS_ENV));
+    }
+
+    #[test]
+    fn disabled_live_platforms_skip_selected_venues_without_breaking_other_games() {
+        let cs2: Settings = toml::from_str(include_str!("../../../config/default.toml")).unwrap();
+        let rust: Settings = toml::from_str(include_str!("../../../config/rust.toml")).unwrap();
+        let secrets = dmarket_secrets(Some(EXAMPLE_DMARKET_PUBLIC), Some(EXAMPLE_DMARKET_SEED));
+
+        assert_eq!(
+            cs2.live_platforms_with_disabled(vec![], &[Market::Skinport], &secrets)
+                .unwrap(),
+            vec![Platform::CsFloat, Platform::Waxpeer, Platform::DMarket]
+        );
+        assert_eq!(
+            rust.live_platforms_with_disabled(vec![], &[Market::Skinport], &secrets)
+                .unwrap(),
+            vec![Platform::Waxpeer, Platform::DMarket]
+        );
+        // Disabling a CS2-only venue in a shared .env is a no-op for Rust.
+        assert_eq!(
+            rust.live_platforms_with_disabled(vec![], &[Market::Csfloat], &secrets)
+                .unwrap(),
+            vec![Platform::Skinport, Platform::Waxpeer, Platform::DMarket]
+        );
+        // Disabling every active venue errors instead of running empty.
+        let err = rust
+            .live_platforms_with_disabled(
+                vec![],
+                &[Market::Skinport, Market::Waxpeer, Market::Dmarket],
+                &secrets,
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("all live markets are disabled"));
+    }
+
+    #[tokio::test]
+    async fn run_mock_disable_platform_makes_zero_requests_to_skinport() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/items"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/prices/snapshot"))
+            .and(query_param("game", "rust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "items": [{
+                    "name": "Alien Red",
+                    "item_id": "ask-1",
+                    "price": 29000,
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/buy-orders/snapshot"))
+            .and(query_param("game", "rust"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "offers": []
+            })))
+            .mount(&server)
+            .await;
+
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/rust.toml");
+        let cli = Cli::try_parse_from([
+            "cs2-arb",
+            "--config",
+            config,
+            "run-mock",
+            "--live-market-data",
+            "--disable-platform",
+            "skinport",
+            "--samples",
+            "1",
+            "--interval-seconds",
+            "1",
+            "--database",
+            ":memory:",
+        ])
+        .unwrap();
+        let sources = live::MarketSources {
+            secrets: &Secrets::default(),
+            base_url_override: Some(&server.uri()),
+        };
+        let mut report = Vec::new();
+        run(cli, &sources, &mut report).await.unwrap();
+        let markdown = String::from_utf8(report).unwrap();
+        assert!(markdown.contains("· 1 snapshots ·"));
+        assert!(!markdown.contains("UNVERIFIED — Skinport:"));
     }
 }

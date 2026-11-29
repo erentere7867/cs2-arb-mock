@@ -51,6 +51,12 @@ restart the jobs; no config edit is needed:
 sudo systemctl restart cs2-arb-mock@cs2 cs2-arb-mock@rust
 ```
 
+To temporarily disable polling a live venue on the VPS without editing
+`config/*.toml` (for example `skinport` while Cloudflare challenges the VPS IP),
+set a comma-separated list in `/home/ubuntu/cs2-arb-mock/.env`, such as
+`CS2_ARB_DISABLE_MARKETS=skinport`, and restart `cs2-arb-mock@cs2` and
+`cs2-arb-mock@rust`. Clear or remove the variable and restart to re-enable it.
+
 To block new simulated orders in both jobs, create
 `/home/ubuntu/cs2-arb-mock-data/KILL_SWITCH` (not a file in the checkout).
 To resume, remove the file and restart both mock units to clear the latched switch.

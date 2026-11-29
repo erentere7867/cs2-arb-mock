@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use cs2_arb_events::EventQueue;
 use cs2_arb_markets::{
     CsFloatClient, CsFloatConfig, CsFloatCredentials, DMarketClient, DMarketConfig,
     DMarketCredentials, NetGate, RequestGate, ResilientMarket, SkinportClient, SkinportConfig,
-    WaxpeerClient,
+    WaxpeerClient, WindowLimit,
 };
 use cs2_arb_net::{NetConfig, RateLimit, RateLimiter, TokioClock, DEFAULT_ENDPOINT};
 use cs2_arb_sim::wear::quote_bucket;
@@ -74,6 +75,7 @@ pub fn select_platforms(
     Ok(platforms)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_clients(
     source: &str,
     fees: &FeeSchedules,
@@ -81,9 +83,12 @@ fn make_clients(
     game: Game,
     instant_sale: bool,
     waxpeer_api_key: Option<String>,
+    database: &str,
     sources: &MarketSources<'_>,
 ) -> Result<MarketClients> {
     let net = NetConfig::from_toml(source)?;
+    let skinport_limit = skinport_window_limit(&net);
+    let skinport_quota_path = skinport_shared_quota_path(database);
     let gate: Arc<dyn RequestGate> = Arc::new(NetGate(Arc::new(build_limiter(&net, &platforms)?)));
     let clock = Arc::new(SystemClock);
     let mut seen = HashSet::new();
@@ -95,6 +100,9 @@ fn make_clients(
                 let mut config = SkinportConfig {
                     game,
                     tradable_only: true,
+                    shared_quota_path: skinport_quota_path.clone(),
+                    items_limit: skinport_limit,
+                    sales_history_limit: skinport_limit,
                     ..SkinportConfig::default()
                 };
                 sources.override_base_url(&mut config.base_url);
@@ -155,6 +163,57 @@ fn make_clients(
     Ok(clients)
 }
 
+fn skinport_window_limit(net: &NetConfig) -> WindowLimit {
+    let mut combined: Option<WindowLimit> = None;
+    for entry in net
+        .endpoints
+        .iter()
+        .filter(|entry| entry.platform == Platform::Skinport)
+    {
+        let limit = WindowLimit {
+            max_requests: entry.limit.capacity(),
+            window: entry.limit.window() + entry.limit.safety_margin(),
+        };
+        combined = Some(match combined {
+            None => limit,
+            Some(existing) => WindowLimit {
+                max_requests: existing.max_requests.min(limit.max_requests),
+                window: existing.window.max(limit.window),
+            },
+        });
+    }
+    combined.unwrap_or(WindowLimit::SKINPORT)
+}
+
+fn skinport_shared_quota_path(database: &str) -> Option<PathBuf> {
+    let trimmed = database.trim();
+    if trimmed.is_empty() || trimmed.contains(":memory:") || trimmed.contains("mode=memory") {
+        return None;
+    }
+    let without_query = trimmed.split_once('?').map_or(trimmed, |(path, _)| path);
+    let path_str = without_query
+        .strip_prefix("sqlite://")
+        .or_else(|| without_query.strip_prefix("sqlite:"))
+        .unwrap_or(without_query);
+    if path_str.is_empty() {
+        return None;
+    }
+    let db_path = Path::new(path_str);
+    let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
+        match (db_path.parent(), db_path.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                std::fs::canonicalize(parent)
+                    .map(|canon| canon.join(name))
+                    .unwrap_or_else(|_| db_path.to_path_buf())
+            }
+            _ => db_path.to_path_buf(),
+        }
+    });
+    let mut path = resolved.into_os_string();
+    path.push(".skinport-quota.json");
+    Some(PathBuf::from(path))
+}
+
 fn build_limiter(net: &NetConfig, platforms: &[Platform]) -> Result<RateLimiter> {
     let mut limiter = net.build_limiter(Arc::new(TokioClock))?;
     if platforms.contains(&Platform::Waxpeer)
@@ -210,6 +269,7 @@ pub async fn collect(
         game,
         instant_sale,
         waxpeer_api_key,
+        database,
         sources,
     )?;
     let queue = EventQueue::open(database).await?;
@@ -229,6 +289,7 @@ pub async fn collect(
     let mut bid_refreshes = Vec::new();
     let mut empty_listing_polls = Vec::new();
     let mut depth = MarketDepth::default();
+    let mut forbidden_platforms = HashSet::new();
     let started_at = Utc::now();
     // DMarket prints already in events.db are not fetched again: each poll asks only for
     // prints newer than the latest stored one, and the stored tape is merged back in below.
@@ -253,12 +314,21 @@ pub async fn collect(
             .ok_or_else(|| Error::InvalidConfig("live sales cutoff is out of range".into()))?;
         let mut books = Vec::new();
         for (platform, client) in &clients {
+            if forbidden_platforms.contains(platform) {
+                continue;
+            }
             for item in &items {
                 let listings = match client.list_listings(item).await {
                     Ok(listings) => listings,
                     Err(Error::RateLimited { .. }) => continue,
                     Err(error) => {
                         tracing::warn!(?platform, %error, "read-only listing request skipped");
+                        if *platform == Platform::Skinport
+                            && matches!(error, Error::HttpStatus { status: 403, .. })
+                        {
+                            forbidden_platforms.insert(*platform);
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -572,6 +642,21 @@ mod tests {
             incremental_since(&latest, Platform::DMarket, &item, floor),
             at(8)
         );
+    }
+
+    #[test]
+    fn sqlite_urls_and_paths_share_one_skinport_quota_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("events.db");
+        let plain = skinport_shared_quota_path(db.to_str().unwrap()).unwrap();
+        let with_scheme =
+            skinport_shared_quota_path(&format!("sqlite://{}?mode=rwc", db.display())).unwrap();
+        let with_short_scheme =
+            skinport_shared_quota_path(&format!("sqlite:{}", db.display())).unwrap();
+        assert_eq!(plain, with_scheme);
+        assert_eq!(plain, with_short_scheme);
+        assert!(skinport_shared_quota_path(":memory:").is_none());
+        assert!(skinport_shared_quota_path("sqlite:file:mem?mode=memory").is_none());
     }
     use super::*;
 

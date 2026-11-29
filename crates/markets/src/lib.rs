@@ -28,7 +28,7 @@ pub use csfloat::{CsFloatClient, CsFloatConfig, CsFloatCredentials};
 pub use dmarket::{DMarketClient, DMarketConfig, DMarketCredentials};
 pub use gate::{Endpoint, NetGate, NoopGate, RequestGate};
 mod resilient;
-pub use limiter::{LimitPolicy, SlidingWindowLimiter, WindowLimit};
+pub use limiter::{LimitPolicy, SharedWindowLimiter, SlidingWindowLimiter, WindowLimit};
 pub use resilient::ResilientMarket;
 pub use skinport::{SkinportClient, SkinportConfig};
 pub use waxpeer::WaxpeerClient;

@@ -467,3 +467,74 @@ async fn rejects_non_usd_and_mismatched_items() {
         Err(Error::InvalidData(_))
     ));
 }
+
+#[tokio::test]
+async fn stops_retrying_within_batch_after_403() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/items"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1/sales/history"))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let sp = client(config(&server));
+
+    assert!(matches!(
+        sp.list_listings(&redline()).await,
+        Err(Error::HttpStatus { status: 403, .. })
+    ));
+    // Subsequent items and sales history within the same batch make zero requests.
+    assert!(matches!(
+        sp.list_listings(&redline()).await,
+        Err(Error::HttpStatus { status: 403, .. })
+    ));
+    assert!(matches!(
+        sp.recent_sales(&redline(), common::t0()).await,
+        Err(Error::HttpStatus { status: 403, .. })
+    ));
+    assert_eq!(hits(&server, "/v1/items").await, 1);
+    assert_eq!(hits(&server, "/v1/sales/history").await, 0);
+}
+
+#[tokio::test]
+async fn shared_quota_caps_combined_cs2_and_rust_requests() {
+    let server = MockServer::start().await;
+    Mock::given(path("/v1/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let quota_path = dir.path().join("events.db.skinport-quota.json");
+    let limit = WindowLimit {
+        max_requests: 2,
+        window: Duration::from_secs(330),
+    };
+
+    let make = |game: Game| {
+        client(SkinportConfig {
+            game,
+            cache_ttl: Duration::ZERO,
+            serve_stale_on_limit: false,
+            shared_quota_path: Some(quota_path.clone()),
+            items_limit: limit,
+            sales_history_limit: limit,
+            ..config(&server)
+        })
+    };
+
+    let cs2 = make(Game::Cs2);
+    let rust = make(Game::Rust);
+
+    cs2.items().await.unwrap();
+    rust.items().await.unwrap();
+    assert!(matches!(cs2.items().await, Err(Error::RateLimited { .. })));
+    assert!(matches!(rust.items().await, Err(Error::RateLimited { .. })));
+    assert_eq!(hits(&server, "/v1/items").await, 2);
+}

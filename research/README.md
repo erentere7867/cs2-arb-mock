@@ -60,7 +60,7 @@ cs2-arb-update claude/lucid-bohr-h3lsqs
   backtest --history-db /home/ubuntu/cs2-arb-mock-data/events.db --output-dir /home/ubuntu/cs2-arb-mock-data/reports/recorded
 ```
 
-The research scripts need no keys and run anywhere with Python 3.11+.
+The research scripts need no keys and run anywhere with Python 3.11+, except `rust_universe.py`, which signs DMarket reads with `DMARKET_PUBLIC_KEY` and `DMARKET_SECRET_KEY` from the environment and so runs on the VPS.
 
 ## Reading the results
 

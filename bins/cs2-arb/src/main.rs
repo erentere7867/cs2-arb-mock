@@ -378,6 +378,15 @@ async fn run(
             "peg_bid.cross_venue_exits values exits on venues the relist only sells on with relist.cross_venue".into(),
         ));
     }
+    if settings.peg_bid.cross_venue_exits
+        && (settings.peg_bid.cross_venue_min_sales
+            < settings.relist.min_sales_for_ask_fill as usize
+            || settings.peg_bid.lookback_days > settings.relist.volume_window_days)
+    {
+        return Err(Error::InvalidConfig(
+            "peg_bid.cross_venue_min_sales must be at least relist.min_sales_for_ask_fill, and peg_bid.lookback_days at most relist.volume_window_days, so every exit venue a bid is valued on can also take the relist".into(),
+        ));
+    }
     let game = settings.game;
     let markets = settings.market_allowlist()?;
     let audit_enabled = settings.platform_audit

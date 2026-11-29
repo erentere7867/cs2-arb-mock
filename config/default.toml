@@ -149,7 +149,8 @@ lower_to_ceiling = false
 # worst floats sellers route to them, so they are valued at the tier's 25th percentile.
 tier_only_exit_quantile = 0.25
 # Waxpeer has no verified sales feed, so with no haircut configured it places no peg bids.
-# Uncomment to value its exits at the ask median less this percentage (an assumption).
+# Uncomment to value its exits at the ask median less this percentage (an assumption). Bids
+# then rest but still fill only on verified Waxpeer prints, which live reads do not supply.
 # ask_only_exit_haircut_pct = 10.0
 
 [relist]

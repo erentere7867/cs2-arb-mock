@@ -78,9 +78,6 @@ pub struct DipConfig {
     pub per_platform: bool,
     /// Baseline statistic. Default [`DipBaseline::Raw`].
     pub baseline: DipBaseline,
-    /// Also add each verified sale's price to its venue's tier-level baseline series, so
-    /// the baseline reaches back as far as the sales tape. Default false.
-    pub baseline_from_sales: bool,
     /// A recurring update window on the first Thursday of every month, for games whose
     /// updates follow a fixed schedule instead of a watched branch. Default none.
     pub monthly_update: Option<MonthlyUpdateWindow>,
@@ -136,7 +133,6 @@ impl Default for DipConfig {
             branches: None,
             per_platform: true,
             baseline: DipBaseline::Raw,
-            baseline_from_sales: false,
             monthly_update: None,
         }
     }
@@ -463,15 +459,6 @@ impl DipDetector {
                 id: sale.id.clone(),
             },
         );
-        if self.config.baseline_from_sales {
-            self.record_baseline_price(&PriceSnapshot {
-                platform: sale.platform,
-                item: sale.item.clone(),
-                float_bucket: None,
-                price: sale.price,
-                observed_at: sale.sold_at,
-            });
-        }
     }
 
     pub fn record_sales(&mut self, sales: &[Sale]) {
@@ -706,46 +693,6 @@ mod tests {
         // January 2027 starts on a Friday, so its first Thursday is the 7th.
         assert!(!window.covers(Utc.with_ymd_and_hms(2027, 1, 7, 17, 0, 0).unwrap()));
         assert!(window.covers(Utc.with_ymd_and_hms(2027, 1, 7, 18, 0, 0).unwrap()));
-    }
-
-    #[test]
-    fn sales_seed_the_baseline_when_enabled() {
-        let item = ItemId {
-            market_hash_name: "Alien Red".into(),
-            wear_tier: WearTier::NotApplicable,
-        };
-        let sale = Sale {
-            id: "s1".into(),
-            platform: Platform::DMarket,
-            item: item.clone(),
-            price: Money(10_000),
-            float_value: None,
-            sold_at: t0(),
-            verified: true,
-        };
-        let quote = PriceSnapshot {
-            platform: Platform::DMarket,
-            item,
-            float_bucket: None,
-            price: Money(9_000),
-            observed_at: t0() + Duration::hours(1),
-        };
-        for (enabled, prior) in [(false, 0), (true, 1)] {
-            let mut detector = DipDetector::new(DipConfig {
-                baseline_from_sales: enabled,
-                ..DipConfig::default()
-            })
-            .unwrap();
-            detector.record_sale(&sale);
-            detector.record_sale(&sale);
-            assert_eq!(
-                detector
-                    .prices
-                    .get(&detector.key(&quote))
-                    .map_or(0, Vec::len),
-                prior
-            );
-        }
     }
 
     fn t0() -> DateTime<Utc> {

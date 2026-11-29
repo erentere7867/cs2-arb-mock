@@ -14,10 +14,9 @@ item_underperformance_pct = 5.0 # Maximum 24h shortfall vs. the broad index, in 
 trade_without_history = true
 
 [dip]
-# Same robust baseline as the CS2 profile. Rust quotes only reach back to when recording
-# started, but DMarket's verified sales go back weeks, so they seed the baseline too.
+# Same robust baseline as the CS2 profile. Live runs seed it with one median per day of
+# DMarket's verified sales from before the first recorded quote.
 baseline = "robust_log"
-baseline_from_sales = true
 lookback_days = 30
 k_sigma = 2.0
 volume_multiplier = 1.5

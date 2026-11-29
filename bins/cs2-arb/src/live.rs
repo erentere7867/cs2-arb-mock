@@ -289,6 +289,7 @@ pub async fn collect(
     let mut bid_refreshes = Vec::new();
     let mut empty_listing_polls = Vec::new();
     let mut depth = MarketDepth::default();
+    let mut forbidden_platforms = HashSet::new();
     let started_at = Utc::now();
     // DMarket prints already in events.db are not fetched again: each poll asks only for
     // prints newer than the latest stored one, and the stored tape is merged back in below.
@@ -313,6 +314,9 @@ pub async fn collect(
             .ok_or_else(|| Error::InvalidConfig("live sales cutoff is out of range".into()))?;
         let mut books = Vec::new();
         for (platform, client) in &clients {
+            if forbidden_platforms.contains(platform) {
+                continue;
+            }
             for item in &items {
                 let listings = match client.list_listings(item).await {
                     Ok(listings) => listings,
@@ -322,6 +326,7 @@ pub async fn collect(
                         if *platform == Platform::Skinport
                             && matches!(error, Error::HttpStatus { status: 403, .. })
                         {
+                            forbidden_platforms.insert(*platform);
                             break;
                         }
                         continue;

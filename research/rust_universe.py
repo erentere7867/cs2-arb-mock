@@ -144,7 +144,12 @@ def dmarket_stats(dm, title, now):
     ]
     base = "/marketplace-api/v1/targets-by-title/rust/"
     targets = dm.get(base + urllib.parse.quote(title, safe=""), signed_path=base + title)
-    bids = [int(o["price"]) for o in (targets.get("orders") or []) if o.get("price")]
+    bids = [
+        int(o["price"])
+        for o in targets.get("orders") or []
+        if o.get("price") and o.get("title") == title
+        and all(v == "any" for v in (o.get("attributes") or {}).values())
+    ]
     return {
         "dm_sales_7d": len(d7),
         "dm_sales_30d": len(d30),

@@ -187,14 +187,18 @@ fn skinport_window_limit(net: &NetConfig) -> WindowLimit {
 
 fn skinport_shared_quota_path(database: &str) -> Option<PathBuf> {
     let trimmed = database.trim();
-    if trimmed.is_empty()
-        || trimmed == ":memory:"
-        || trimmed.starts_with("sqlite::memory:")
-        || trimmed.starts_with("file::memory:")
-    {
+    if trimmed.is_empty() || trimmed.contains(":memory:") || trimmed.contains("mode=memory") {
         return None;
     }
-    let db_path = Path::new(trimmed);
+    let without_query = trimmed.split_once('?').map_or(trimmed, |(path, _)| path);
+    let path_str = without_query
+        .strip_prefix("sqlite://")
+        .or_else(|| without_query.strip_prefix("sqlite:"))
+        .unwrap_or(without_query);
+    if path_str.is_empty() {
+        return None;
+    }
+    let db_path = Path::new(path_str);
     let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| {
         match (db_path.parent(), db_path.file_name()) {
             (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
@@ -633,6 +637,21 @@ mod tests {
             incremental_since(&latest, Platform::DMarket, &item, floor),
             at(8)
         );
+    }
+
+    #[test]
+    fn sqlite_urls_and_paths_share_one_skinport_quota_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("events.db");
+        let plain = skinport_shared_quota_path(db.to_str().unwrap()).unwrap();
+        let with_scheme =
+            skinport_shared_quota_path(&format!("sqlite://{}?mode=rwc", db.display())).unwrap();
+        let with_short_scheme =
+            skinport_shared_quota_path(&format!("sqlite:{}", db.display())).unwrap();
+        assert_eq!(plain, with_scheme);
+        assert_eq!(plain, with_short_scheme);
+        assert!(skinport_shared_quota_path(":memory:").is_none());
+        assert!(skinport_shared_quota_path("sqlite:file:mem?mode=memory").is_none());
     }
     use super::*;
 

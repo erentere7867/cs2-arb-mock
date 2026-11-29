@@ -17,8 +17,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
 use cs2_arb_core::{
-    BuyOrder, Error, FeeSchedules, FloatBucket, ItemId, Money, Order, OrderSide, Platform,
-    Position, PriceSnapshot, Result, Sale, TradeFees,
+    BuyOrder, EmptyListingPoll, Error, FeeSchedules, FloatBucket, ItemId, Money, Order, OrderSide,
+    Platform, Position, PriceSnapshot, Result, Sale, TradeFees,
 };
 use serde::{Deserialize, Serialize};
 
@@ -204,6 +204,7 @@ pub struct RelistEngine {
     total_seller_fees: Money,
     bids: HashMap<(Platform, ItemId, Option<FloatBucket>), Vec<BuyOrder>>,
     balance_hold_seconds: HashMap<Platform, i64>,
+    cleared_listings: Vec<EmptyListingPoll>,
 }
 
 impl RelistEngine {
@@ -218,11 +219,18 @@ impl RelistEngine {
             total_seller_fees: Money(0),
             bids: HashMap::new(),
             balance_hold_seconds: HashMap::new(),
+            cleared_listings: Vec::new(),
         })
     }
 
     pub fn config(&self) -> &RelistConfig {
         &self.config
+    }
+
+    /// Polls that found no listings for an item: a quote observed before such a poll is no
+    /// longer the current market.
+    pub fn observe_cleared_listings(&mut self, polls: &[EmptyListingPoll]) {
+        self.cleared_listings.extend_from_slice(polls);
     }
 
     pub fn set_balance_hold(&mut self, platform: Platform, seconds: i64) {
@@ -790,7 +798,18 @@ impl RelistEngine {
         });
         // Several buckets can quote at the same instant for a tier-level lot; any of them
         // is a competing listing, so the cheapest one at the newest instant sets the market.
-        let newest = fresh.clone().map(|q| q.observed_at).max();
+        let newest = fresh
+            .clone()
+            .map(|q| q.observed_at)
+            .max()
+            .filter(|&newest| {
+                !self.cleared_listings.iter().any(|poll| {
+                    poll.platform == platform
+                        && &poll.item == item
+                        && poll.at > newest
+                        && poll.at <= now
+                })
+            });
         if let Some(newest) = newest {
             return fresh
                 .filter(|q| q.observed_at == newest)
@@ -1417,6 +1436,37 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn volume_fill_ignores_an_ask_cleared_by_a_later_empty_poll() {
+        let acquired = t(1, 12);
+        let unlock = t(8, 12);
+        let later = unlock + Duration::hours(30);
+        let quote = ask_snapshot(10_000, later - Duration::hours(1));
+        let sales = make_sales(20, 10_000, unlock);
+        let run = |cleared: &[EmptyListingPoll]| {
+            let mut engine = RelistEngine::new(RelistConfig::default()).unwrap();
+            engine.observe_cleared_listings(cleared);
+            engine.track_position(make_position(acquired), acquired);
+            engine.step(&sales, &[], &fees(), unlock).unwrap();
+            engine
+                .step(&sales, std::slice::from_ref(&quote), &fees(), later)
+                .unwrap()
+                .realized_sales
+                .len()
+        };
+        assert_eq!(
+            run(&[]),
+            1,
+            "a fresh ask at the listing price supports a volume fill"
+        );
+        let poll = EmptyListingPoll {
+            at: later - Duration::minutes(30),
+            platform: quote.platform,
+            item: quote.item.clone(),
+        };
+        assert_eq!(run(&[poll]), 0, "the listing book was empty after that ask");
     }
 
     #[test]

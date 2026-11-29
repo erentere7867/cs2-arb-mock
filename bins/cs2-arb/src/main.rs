@@ -420,6 +420,7 @@ async fn run(
         None,
         accounts,
         Some(&regime),
+        &inputs.cleared_listings,
     )?;
     peg_dashboard.history_coverage = history.as_ref().map(peg_runner::HistoryCoverage::from);
     peg_dashboard.log_summary();
@@ -444,6 +445,7 @@ struct Inputs {
     buy_orders: Vec<BuyOrder>,
     bid_refreshes: Vec<peg_runner::BidRefresh>,
     has_observed_bids: bool,
+    cleared_listings: Vec<cs2_arb_core::EmptyListingPoll>,
 }
 
 fn bundled_snapshots(game: Game) -> Result<Vec<PriceSnapshot>> {
@@ -586,6 +588,7 @@ async fn recorded(
         buy_orders: Vec::new(),
         bid_refreshes: history.bid_polls.clone(),
         has_observed_bids: !history.bid_polls.is_empty(),
+        cleared_listings: history.empty_listing_polls.clone(),
     };
     Ok((inputs, history))
 }
@@ -656,6 +659,7 @@ fn historical(game: Game, markets: &[Platform], args: HistoricalArgs) -> Result<
         buy_orders,
         bid_refreshes: Vec::new(),
         has_observed_bids,
+        cleared_listings: Vec::new(),
     })
 }
 
@@ -1145,6 +1149,7 @@ transfer_out_seconds = 0
             buy_orders: Vec::new(),
             bid_refreshes: Vec::new(),
             has_observed_bids: true,
+            cleared_listings: Vec::new(),
         };
         let report = simulate_with_accounts(
             &inputs,
@@ -1382,6 +1387,7 @@ amount = 100
             buy_orders: peg_runner::derive_offline_buy_orders(&snapshots),
             bid_refreshes: Vec::new(),
             has_observed_bids: false,
+            cleared_listings: Vec::new(),
             snapshots,
             events,
         };

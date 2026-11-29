@@ -302,6 +302,7 @@ pub fn run_peg_bid_engine(
     starting_cash: Option<Money>,
     accounts: Option<VenueAccounts>,
     market_regime: Option<&MarketRegime>,
+    cleared_listings: &[cs2_arb_core::EmptyListingPoll],
 ) -> Result<PegBidDashboard> {
     let resting_ttl = peg_config
         .resting_bid_ttl_secs
@@ -314,6 +315,7 @@ pub fn run_peg_bid_engine(
     };
     let mut simulator = BuyOrderFillSimulator::new(SimulationMode, sim_config, fees, 730)?;
     let mut relist = RelistEngine::new(relist_config)?;
+    relist.observe_cleared_listings(cleared_listings);
     if let Some(accounts) = accounts {
         for platform in Platform::ALL {
             if let Some(seconds) = accounts.sale_balance_hold(platform) {
@@ -872,6 +874,7 @@ mod tests {
             None,
             None,
             None,
+            &[],
         )
         .unwrap();
 
@@ -943,6 +946,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(mid_dashboard.bids_placed, 1);
@@ -996,6 +1000,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
 
@@ -1111,6 +1116,7 @@ mod tests {
                 Some(Money(50_000)),
                 None,
                 regime,
+                &[],
             )
             .unwrap()
         };
@@ -1182,6 +1188,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 2);
@@ -1250,6 +1257,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 1);
@@ -1346,6 +1354,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 2);
@@ -1418,6 +1427,7 @@ mod tests {
             Some(Money(50_000)),
             None,
             None,
+            &[],
         )
         .unwrap();
         assert_eq!(dashboard.bids_placed, 1);

@@ -14,8 +14,8 @@ use cs2_arb_sim::venues::{VenueAccounts, VenueBalance};
 use cs2_arb_sim::{BuyOrderFillConfig, BuyOrderFillSimulator};
 use cs2_arb_strategy::regime::{MarketRegime, RegimeState, RegimeStatus};
 use cs2_arb_strategy::{
-    ActivePegBid, KillSwitch, PegBidConfig, PegBidPlacement, PegBidStrategy, RealizedRelistSale,
-    RelistConfig, RelistEngine, RiskLimits, RiskManager,
+    ActivePegBid, KillSwitch, PegBidConfig, PegBidPlacement, PegBidSkipReason, PegBidStrategy,
+    RealizedRelistSale, RelistConfig, RelistEngine, RiskLimits, RiskManager,
 };
 use serde::Serialize;
 
@@ -60,6 +60,21 @@ pub struct PegBidDashboard {
     pub cash_balance: Option<Money>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub venue_balances: Vec<VenueBalance>,
+    /// Books where the last evaluation placed no bid, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub peg_skips: Vec<PegSkipRow>,
+    /// When the peg strategy last evaluated, i.e. how current `peg_skips` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peg_skips_as_of: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PegSkipRow {
+    pub platform: Platform,
+    pub item: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub float_bucket: Option<FloatBucket>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,6 +121,16 @@ impl PegBidDashboard {
             seller_fees_cents = self.total_seller_fees.0,
             "peg-bid dashboard summary"
         );
+        for skip in &self.peg_skips {
+            tracing::info!(
+                platform = ?skip.platform,
+                item = %skip.item,
+                float_bucket = ?skip.float_bucket,
+                reason = %skip.reason,
+                as_of = ?self.peg_skips_as_of,
+                "peg bid skipped"
+            );
+        }
         for bid in &self.active_mock_bids {
             tracing::info!(
                 platform = ?bid.order.platform,
@@ -224,6 +249,32 @@ impl PegBidDashboard {
                     format_money(bid.rolling_median),
                     format_money(bid.effective_ceiling),
                     bid.expected_net_margin_pct,
+                );
+            }
+            out.push('\n');
+        }
+
+        if !self.peg_skips.is_empty() {
+            match self.peg_skips_as_of {
+                Some(at) => {
+                    let _ = writeln!(out, "### Peg Bid Skips (as of {})\n", at.to_rfc3339());
+                }
+                None => {
+                    let _ = writeln!(out, "### Peg Bid Skips\n");
+                }
+            }
+            let _ = writeln!(out, "| Platform | Item | Reason |");
+            let _ = writeln!(out, "| --- | --- | --- |");
+            for skip in &self.peg_skips {
+                let _ = writeln!(
+                    out,
+                    "| {:?} | {} | {} |",
+                    skip.platform,
+                    escape_md_cell(&match skip.float_bucket {
+                        Some(bucket) => format!("{} ({bucket:?})", skip.item),
+                        None => skip.item.clone(),
+                    }),
+                    skip.reason
                 );
             }
             out.push('\n');
@@ -672,6 +723,17 @@ pub fn run_peg_bid_engine(
         transfer_fees_paid: simulator.portfolio().transfer_fees_paid(),
         cash_balance: simulator.cash(),
         venue_balances: simulator.portfolio().venue_balances()?,
+        peg_skips: strategy
+            .skip_reasons()
+            .into_iter()
+            .map(|(platform, item, float_bucket, reason)| PegSkipRow {
+                platform,
+                item: item.market_hash_name.clone(),
+                float_bucket,
+                reason: describe_skip(reason),
+            })
+            .collect(),
+        peg_skips_as_of: strategy.skip_reasons_as_of(),
     })
 }
 
@@ -710,6 +772,42 @@ fn cancel_discarded_bids(
         simulator.cancel_bids_for_item(platform, &item, bucket, now)?;
     }
     Ok(())
+}
+
+fn describe_skip(reason: &PegBidSkipReason) -> String {
+    match reason {
+        PegBidSkipReason::PlatformNotAllowed(platform) => format!("{platform:?} not allowed"),
+        PegBidSkipReason::NoBuyOrderData => "no fresh buy-order data".into(),
+        PegBidSkipReason::InsufficientMedianHistory { found, required } => {
+            format!("{found} of {required} sales needed for the exit median")
+        }
+        PegBidSkipReason::NoProfitableCeiling => "no bid clears the net margin".into(),
+        PegBidSkipReason::ExceedsMarginCeiling {
+            target_bid,
+            ceiling,
+        } => format!(
+            "outbid {} exceeds margin ceiling {}",
+            format_money(*target_bid),
+            format_money(*ceiling)
+        ),
+        PegBidSkipReason::CooldownActive { remaining_secs } => {
+            format!("cooldown, {remaining_secs}s left")
+        }
+        PegBidSkipReason::Debounced { current, proposed } => format!(
+            "reprice {} -> {} below minimum delta",
+            format_money(*current),
+            format_money(*proposed)
+        ),
+        PegBidSkipReason::Unchanged => "resting bid unchanged".into(),
+        PegBidSkipReason::PlacementRejected { kept_resting } => format!(
+            "regime, venue cash, risk limits or the simulator refused the bid{}",
+            if *kept_resting {
+                "; resting bid kept"
+            } else {
+                ""
+            }
+        ),
+    }
 }
 
 fn format_money(money: Money) -> String {

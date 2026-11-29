@@ -188,12 +188,27 @@ pub struct ActivePegBid {
 pub enum PegBidSkipReason {
     PlatformNotAllowed(Platform),
     NoBuyOrderData,
-    InsufficientMedianHistory { found: usize, required: usize },
+    InsufficientMedianHistory {
+        found: usize,
+        required: usize,
+    },
     NoProfitableCeiling,
-    ExceedsMarginCeiling { target_bid: Money, ceiling: Money },
-    CooldownActive { remaining_secs: i64 },
-    Debounced { current: Money, proposed: Money },
+    ExceedsMarginCeiling {
+        target_bid: Money,
+        ceiling: Money,
+    },
+    CooldownActive {
+        remaining_secs: i64,
+    },
+    Debounced {
+        current: Money,
+        proposed: Money,
+    },
     Unchanged,
+    /// The caller's placement check (regime, cash, risk limits, simulator) refused the bid.
+    PlacementRejected {
+        kept_resting: bool,
+    },
 }
 
 /// Outcome of evaluating one item/platform for peg bidding.
@@ -233,6 +248,10 @@ pub struct PegBidStrategy {
     active_bids: HashMap<BookKey, ActivePegBid>,
     /// Last bid update time per key for anti-jitter cooldown enforcement.
     last_updated: HashMap<BookKey, DateTime<Utc>>,
+    /// Why the latest `evaluate_with` pass placed no bid, per key.
+    last_skips: HashMap<BookKey, PegBidSkipReason>,
+    /// When `last_skips` was computed.
+    skips_evaluated_at: Option<DateTime<Utc>>,
 }
 
 impl PegBidStrategy {
@@ -245,6 +264,8 @@ impl PegBidStrategy {
             ask_history: HashMap::new(),
             active_bids: HashMap::new(),
             last_updated: HashMap::new(),
+            last_skips: HashMap::new(),
+            skips_evaluated_at: None,
         })
     }
 
@@ -573,6 +594,8 @@ impl PegBidStrategy {
         mut place: impl FnMut(&Order, Option<&Order>) -> Result<PegBidPlacement>,
     ) -> Result<Vec<Order>> {
         self.ingest_buy_orders(buy_orders.iter().cloned());
+        self.last_skips.clear();
+        self.skips_evaluated_at = Some(now);
         let mut keys: Vec<BookKey> = self.top_bids.keys().cloned().collect();
         keys.sort_by(|a, b| {
             platform_slug(a.0)
@@ -583,10 +606,15 @@ impl PegBidStrategy {
         let mut orders = Vec::new();
         for key in keys {
             let (platform, item, bucket) = &key;
-            let PegBidDecision::Placed(active) =
-                self.propose_item(*platform, item, *bucket, fees, now)?
-            else {
-                continue;
+            let active = match self.propose_item(*platform, item, *bucket, fees, now)? {
+                PegBidDecision::Placed(active) => {
+                    self.last_skips.remove(&key);
+                    active
+                }
+                PegBidDecision::Skipped(reason) => {
+                    self.last_skips.insert(key.clone(), reason);
+                    continue;
+                }
             };
             let resting = self.active_bids.get(&key).map(|bid| &bid.order);
             match place(&active.order, resting)? {
@@ -594,9 +622,20 @@ impl PegBidStrategy {
                     orders.push(active.order.clone());
                     self.record_placement(active);
                 }
-                PegBidPlacement::KeepResting => {}
+                PegBidPlacement::KeepResting => {
+                    self.last_skips.insert(
+                        key,
+                        PegBidSkipReason::PlacementRejected { kept_resting: true },
+                    );
+                }
                 PegBidPlacement::CancelResting => {
                     self.active_bids.remove(&key);
+                    self.last_skips.insert(
+                        key,
+                        PegBidSkipReason::PlacementRejected {
+                            kept_resting: false,
+                        },
+                    );
                 }
             }
         }
@@ -665,6 +704,28 @@ impl PegBidStrategy {
     }
 
     /// Active mock bids, sorted deterministically for display and logging.
+    /// Latest skip reason per book with no bid placed on the last pass, sorted like
+    /// [`Self::active_bids`].
+    pub fn skip_reasons(&self) -> Vec<(Platform, &ItemId, Option<FloatBucket>, &PegBidSkipReason)> {
+        let mut skips: Vec<_> = self
+            .last_skips
+            .iter()
+            .map(|((platform, item, bucket), reason)| (*platform, item, *bucket, reason))
+            .collect();
+        skips.sort_by(|a, b| {
+            platform_slug(a.0)
+                .cmp(platform_slug(b.0))
+                .then_with(|| a.1.market_hash_name.cmp(&b.1.market_hash_name))
+                .then_with(|| format!("{:?}", a.2).cmp(&format!("{:?}", b.2)))
+        });
+        skips
+    }
+
+    /// Time of the `evaluate_with` pass that produced [`Self::skip_reasons`].
+    pub fn skip_reasons_as_of(&self) -> Option<DateTime<Utc>> {
+        self.skips_evaluated_at
+    }
+
     pub fn active_bids(&self) -> Vec<&ActivePegBid> {
         let mut bids: Vec<&ActivePegBid> = self.active_bids.values().collect();
         bids.sort_by(|a, b| {
@@ -1017,6 +1078,51 @@ mod tests {
         assert_eq!(active.rolling_median, Money(10_000));
         assert!(active.expected_net_margin_pct >= 7.0);
         assert!(active.order.limit_price <= active.effective_ceiling);
+    }
+
+    #[test]
+    fn records_latest_skip_reason_per_book() {
+        let now = t(12, 0);
+        let config = PegBidConfig::default();
+        let schedules = fees();
+        let ceiling =
+            compute_effective_ceiling(Money(10_000), schedules.get(Platform::CsFloat), &config)
+                .unwrap()
+                .unwrap();
+        let mut strat = PegBidStrategy::new(config).unwrap();
+        seed_median(&mut strat, Platform::CsFloat, 10_000, now);
+        let book = |price, observed_at| BuyOrder {
+            platform: Platform::CsFloat,
+            item: item(),
+            float_bucket: None,
+            price,
+            quantity: 1,
+            observed_at,
+        };
+        assert!(strat
+            .evaluate(&[book(ceiling, now)], &schedules, now)
+            .unwrap()
+            .is_empty());
+        let skips = strat.skip_reasons();
+        assert_eq!(skips.len(), 1);
+        assert!(matches!(
+            skips[0].3,
+            PegBidSkipReason::ExceedsMarginCeiling { .. }
+        ));
+        strat.replace_buy_orders(Platform::CsFloat, &item(), &[], now);
+        strat.evaluate(&[], &schedules, now).unwrap();
+        assert!(strat.skip_reasons().is_empty());
+        assert_eq!(strat.skip_reasons_as_of(), Some(now));
+        let below = Money(ceiling.0 - 100);
+        let later = now + Duration::seconds(1);
+        assert_eq!(
+            strat
+                .evaluate(&[book(below, later)], &schedules, later)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(strat.skip_reasons().is_empty());
     }
 
     #[test]

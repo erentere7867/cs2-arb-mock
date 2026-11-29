@@ -1120,6 +1120,61 @@ mod tests {
     }
 
     #[test]
+    fn waxpeer_ceiling_between_steps_skips_or_lowers_to_the_step_below() {
+        let schedules = fees();
+        let config = PegBidConfig {
+            allowed_platforms: vec![Platform::Waxpeer],
+            ..PegBidConfig::default()
+        };
+        let (median, ceiling) = (10_000..10_100)
+            .find_map(|median| {
+                let ceiling = compute_effective_ceiling(
+                    Money(median),
+                    schedules.get(Platform::Waxpeer),
+                    &config,
+                )
+                .unwrap()?;
+                (ceiling.0 % 10 != 0).then_some((median, ceiling))
+            })
+            .unwrap();
+        let now = t(12, 0);
+        let book = |strategy: &mut PegBidStrategy| {
+            seed_median(strategy, Platform::Waxpeer, median, now);
+            strategy.ingest_buy_order(BuyOrder {
+                platform: Platform::Waxpeer,
+                item: item(),
+                float_bucket: None,
+                price: Money(ceiling.0 - 1),
+                quantity: 1,
+                observed_at: now,
+            });
+        };
+
+        let mut strict = PegBidStrategy::new(config.clone()).unwrap();
+        book(&mut strict);
+        assert!(matches!(
+            strict
+                .evaluate_item(Platform::Waxpeer, &item(), None, &schedules, now)
+                .unwrap(),
+            PegBidDecision::Skipped(PegBidSkipReason::ExceedsMarginCeiling { .. })
+        ));
+
+        let mut lowering = PegBidStrategy::new(PegBidConfig {
+            lower_to_ceiling: true,
+            ..config
+        })
+        .unwrap();
+        book(&mut lowering);
+        let PegBidDecision::Placed(lowered) = lowering
+            .evaluate_item(Platform::Waxpeer, &item(), None, &schedules, now)
+            .unwrap()
+        else {
+            panic!("expected a bid lowered to the step below the ceiling");
+        };
+        assert_eq!(lowered.order.limit_price, Money(ceiling.0 - ceiling.0 % 10));
+    }
+
+    #[test]
     fn waxpeer_bids_land_on_its_price_steps() {
         let wax = Platform::Waxpeer;
         assert_eq!(outbid_price(wax, Money(499), Money(1)).unwrap(), Money(500));
@@ -1141,6 +1196,7 @@ mod tests {
         );
         assert_eq!(floor_to_price_step(wax, Money(1948)), Money(1940));
         assert_eq!(floor_to_price_step(wax, Money(504)), Money(500));
+        assert!(outbid_price(wax, Money(i64::MAX - 1), Money(1)).is_err());
         assert_eq!(
             outbid_price(Platform::DMarket, Money(1600), Money(1)).unwrap(),
             Money(1601)

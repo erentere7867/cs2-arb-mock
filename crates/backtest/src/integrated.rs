@@ -392,9 +392,11 @@ impl SpreadAdapter {
     /// Verified sales that value each exit. Without them no spread opens: an ask on another
     /// venue is not evidence that the item sells there.
     pub fn with_sales(mut self, sales: &[Sale]) -> Self {
+        let mut seen = HashSet::new();
         self.sales = sales
             .iter()
             .filter(|sale| sale.verified && sale.price.0 > 0)
+            .filter(|sale| seen.insert((sale.platform, sale.id.clone())))
             .cloned()
             .collect();
         self
@@ -528,6 +530,10 @@ impl StrategyAdapter for SpreadAdapter {
             ) else {
                 continue;
             };
+            let sell_price = sell.price.min(exit_value);
+            if sell_price <= self.config.sell_undercut {
+                continue;
+            }
             let order = candidate.buy_order(view.now);
             let actual = view.preview_fill(self.name(), &order);
             let (price, quantity) = actual.unwrap_or((buy.price, self.config.quantity));
@@ -541,7 +547,7 @@ impl StrategyAdapter for SpreadAdapter {
                     ..buy.clone()
                 },
                 &PriceSnapshot {
-                    price: sell.price.min(exit_value),
+                    price: sell_price,
                     ..sell.clone()
                 },
                 view.fees,

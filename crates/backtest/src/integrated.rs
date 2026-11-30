@@ -12,9 +12,9 @@ use cs2_arb_sim::{wear::quote_bucket, MockExecutor, SimConfig};
 use cs2_arb_strategy::executor::execute_with_risk;
 use cs2_arb_strategy::regime::MarketRegime;
 use cs2_arb_strategy::{
-    evaluate_spread, evaluate_spread_with_holds, median_cents, spread_breakdown_with_hold,
-    DipConfig, DipDetector, KillSwitch, RiskLimits, RiskManager, SpreadBreakdown, SpreadConfig,
-    SubmitError,
+    evaluate_spread, evaluate_spread_with_holds, median_cents, quantile_cents,
+    spread_breakdown_with_hold, DipConfig, DipDetector, KillSwitch, RiskLimits, RiskManager,
+    SpreadBreakdown, SpreadConfig, SubmitError,
 };
 
 use crate::strategies::DipLiquidations;
@@ -365,10 +365,18 @@ fn marked_unrealized(view: &MarketView<'_>, positions: &[Position]) -> Result<Mo
     })
 }
 
+/// Days of verified sales on the sell venue that value a spread exit, the minimum count, and
+/// the quantile taken: the same 7-day lookback, cross-venue sample floor and 25th percentile
+/// the peg bid uses for its exits.
+const SPREAD_EXIT_LOOKBACK_DAYS: i64 = 7;
+const SPREAD_EXIT_MIN_SALES: usize = 15;
+const SPREAD_EXIT_SALES_QUANTILE: f64 = 0.25;
+
 pub struct SpreadAdapter {
     config: SpreadConfig,
     targets: HashMap<PositionKey, (Platform, DateTime<Utc>)>,
     pending: HashMap<String, SpreadBreakdown>,
+    sales: Vec<Sale>,
 }
 
 impl SpreadAdapter {
@@ -377,7 +385,46 @@ impl SpreadAdapter {
             config,
             targets: HashMap::new(),
             pending: HashMap::new(),
+            sales: Vec::new(),
         }
+    }
+
+    /// Verified sales that value each exit. Without them no spread opens: an ask on another
+    /// venue is not evidence that the item sells there.
+    pub fn with_sales(mut self, sales: &[Sale]) -> Self {
+        self.sales = sales
+            .iter()
+            .filter(|sale| sale.verified && sale.price.0 > 0)
+            .cloned()
+            .collect();
+        self
+    }
+
+    /// 25th percentile of the sell venue's verified sales over the lookback, or `None` with
+    /// fewer than [`SPREAD_EXIT_MIN_SALES`]. A bucketed position counts only sales in its bucket.
+    fn sales_exit_value(
+        &self,
+        platform: Platform,
+        item: &ItemId,
+        float_bucket: Option<FloatBucket>,
+        now: DateTime<Utc>,
+    ) -> Option<Money> {
+        let cutoff = now - Duration::days(SPREAD_EXIT_LOOKBACK_DAYS);
+        let mut prices: Vec<i64> = self
+            .sales
+            .iter()
+            .filter(|sale| {
+                sale.platform == platform
+                    && &sale.item == item
+                    && sale.sold_at > cutoff
+                    && sale.sold_at <= now
+                    && (float_bucket.is_none()
+                        || sale.float_value.and_then(FloatBucket::from_float) == float_bucket)
+            })
+            .map(|sale| sale.price.0)
+            .collect();
+        (prices.len() >= SPREAD_EXIT_MIN_SALES)
+            .then(|| quantile_cents(&mut prices, SPREAD_EXIT_SALES_QUANTILE))
     }
 
     pub fn validate_holds(
@@ -456,40 +503,51 @@ impl StrategyAdapter for SpreadAdapter {
             evaluate_spread(&quotes, view.fees, &self.config, view.now)?
         };
         for candidate in candidates {
+            if !candidate.sell_platform.is_sell_venue() {
+                continue;
+            }
+            let Some(exit_value) = self.sales_exit_value(
+                candidate.sell_platform,
+                &candidate.item,
+                candidate.float_bucket,
+                view.now,
+            ) else {
+                continue;
+            };
+            let Some(buy) = view.latest_quote(
+                candidate.buy_platform,
+                &candidate.item,
+                candidate.float_bucket,
+            ) else {
+                continue;
+            };
+            let Some(sell) = view.latest_quote(
+                candidate.sell_platform,
+                &candidate.item,
+                candidate.float_bucket,
+            ) else {
+                continue;
+            };
             let order = candidate.buy_order(view.now);
             let actual = view.preview_fill(self.name(), &order);
-            let candidate = if let Some((price, quantity)) = actual {
-                let Some(buy) = view.latest_quote(
-                    candidate.buy_platform,
-                    &candidate.item,
-                    candidate.float_bucket,
-                ) else {
-                    continue;
-                };
-                let Some(sell) = view.latest_quote(
-                    candidate.sell_platform,
-                    &candidate.item,
-                    candidate.float_bucket,
-                ) else {
-                    continue;
-                };
-                let config = SpreadConfig {
-                    quantity,
-                    ..self.config.clone()
-                };
-                spread_breakdown_with_hold(
-                    &PriceSnapshot {
-                        price,
-                        ..buy.clone()
-                    },
-                    sell,
-                    view.fees,
-                    &config,
-                    Some(candidate.hold),
-                )?
-            } else {
-                candidate
+            let (price, quantity) = actual.unwrap_or((buy.price, self.config.quantity));
+            let config = SpreadConfig {
+                quantity,
+                ..self.config.clone()
             };
+            let candidate = spread_breakdown_with_hold(
+                &PriceSnapshot {
+                    price,
+                    ..buy.clone()
+                },
+                &PriceSnapshot {
+                    price: sell.price.min(exit_value),
+                    ..sell.clone()
+                },
+                view.fees,
+                &config,
+                Some(candidate.hold),
+            )?;
             let required = self
                 .config
                 .required_net_profit(candidate.buy_cost, candidate.hold)?

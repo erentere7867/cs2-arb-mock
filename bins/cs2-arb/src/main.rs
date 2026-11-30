@@ -818,8 +818,10 @@ fn simulate_with_accounts(
             dip.seed_daily_sale_prices(inputs.depth.sales(), first_quote);
         }
     }
-    let mut strategies: Vec<Box<dyn StrategyAdapter>> =
-        vec![Box::new(SpreadAdapter::new(settings.spread)), Box::new(dip)];
+    let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![
+        Box::new(SpreadAdapter::new(settings.spread).with_sales(inputs.depth.sales())),
+        Box::new(dip),
+    ];
     let mut model = SimFillModel::new(&inputs.depth, fees.clone(), settings.risk, kill_switch)
         .with_sim_config(settings.simulation.build()?);
     if let Some(accounts) = accounts {

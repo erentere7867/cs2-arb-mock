@@ -1227,7 +1227,9 @@ mod tests {
                 SimulationMode,
                 &rows.map(|(quote, _, _)| quote),
                 &[],
-                &mut [Box::new(SpreadAdapter::new(SpreadConfig::default()))],
+                &mut [Box::new(
+                    SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+                )],
             )
             .unwrap();
         assert_eq!(report.window.steps, 1);
@@ -1721,11 +1723,13 @@ mod tests {
             RiskLimits::default(),
             KillSwitch::new(),
         );
-        let mut strategies: Vec<Box<dyn StrategyAdapter>> =
-            vec![Box::new(SpreadAdapter::new(SpreadConfig {
+        let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![Box::new(
+            SpreadAdapter::new(SpreadConfig {
                 quantity: 2,
                 ..SpreadConfig::default()
-            }))];
+            })
+            .with_sales(depth.sales()),
+        )];
         let report = Backtester::with_fill_model(BacktestConfig::new(fees), model)
             .run(SimulationMode, &snapshots, &[], &mut strategies)
             .unwrap();
@@ -1784,10 +1788,13 @@ mod tests {
                     SimulationMode,
                     &snapshots,
                     &[],
-                    &mut [Box::new(SpreadAdapter::new(SpreadConfig {
-                        price_drift_pct_per_day: 5.0,
-                        ..SpreadConfig::default()
-                    }))],
+                    &mut [Box::new(
+                        SpreadAdapter::new(SpreadConfig {
+                            price_drift_pct_per_day: 5.0,
+                            ..SpreadConfig::default()
+                        })
+                        .with_sales(depth.sales()),
+                    )],
                 )
                 .unwrap();
             assert_eq!(report.trades.len(), usize::from(use_accounts));
@@ -1842,10 +1849,13 @@ mod tests {
                 SimulationMode,
                 &[],
                 &[],
-                &mut [Box::new(SpreadAdapter::new(SpreadConfig {
-                    price_drift_pct_per_day: 10.0,
-                    ..SpreadConfig::default()
-                }))],
+                &mut [Box::new(
+                    SpreadAdapter::new(SpreadConfig {
+                        price_drift_pct_per_day: 10.0,
+                        ..SpreadConfig::default()
+                    })
+                    .with_sales(depth.sales()),
+                )],
             )
             .unwrap_err();
         assert!(matches!(error, Error::InvalidConfig(message)
@@ -1889,11 +1899,14 @@ mod tests {
             }],
         );
         let strategies = || -> Vec<Box<dyn StrategyAdapter>> {
-            vec![Box::new(SpreadAdapter::new(SpreadConfig {
-                annual_opportunity_rate_pct: 0.0,
-                quantity: 2,
-                ..SpreadConfig::default()
-            }))]
+            vec![Box::new(
+                SpreadAdapter::new(SpreadConfig {
+                    annual_opportunity_rate_pct: 0.0,
+                    quantity: 2,
+                    ..SpreadConfig::default()
+                })
+                .with_sales(depth.sales()),
+            )]
         };
         let snapshot = Backtester::new(BacktestConfig::new(fees.clone()))
             .run(SimulationMode, &snapshots, &[], &mut strategies())
@@ -2155,8 +2168,9 @@ mod tests {
             RiskLimits::default(),
             KillSwitch::new(),
         );
-        let mut strategies: Vec<Box<dyn StrategyAdapter>> =
-            vec![Box::new(SpreadAdapter::new(SpreadConfig::default()))];
+        let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![Box::new(
+            SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+        )];
         let report = Backtester::with_fill_model(BacktestConfig::new(fees), model)
             .run(SimulationMode, &[cheap, expensive], &[], &mut strategies)
             .unwrap();

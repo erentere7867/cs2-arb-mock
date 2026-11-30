@@ -270,13 +270,7 @@ mod tests {
         assert_eq!(latest.item_decisions.len(), 2);
         assert_eq!(
             latest.item_decisions[0].rows[0],
-            [
-                "Buy",
-                "CSFloat",
-                "<b>AK-47</b> | Redline",
-                "csfloat:123",
-                "Filled"
-            ]
+            ["Buy", "CSFloat", "<b>AK-47</b> | Redline", "csfloat:123", "Filled"]
         );
         assert_eq!(
             latest.item_decisions[1].rows[0],

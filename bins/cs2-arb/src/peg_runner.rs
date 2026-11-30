@@ -1465,11 +1465,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 (DecisionAction::Bid, Platform::CsFloat, item_name.as_str()),
-                (
-                    DecisionAction::Relist,
-                    Platform::CsFloat,
-                    item_name.as_str()
-                ),
+                (DecisionAction::Relist, Platform::CsFloat, item_name.as_str()),
             ]
         );
         // Gross $100.00 - 2% CSFloat seller fee ($2.00) = $98.00 net proceeds.

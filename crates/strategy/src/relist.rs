@@ -381,9 +381,7 @@ impl RelistEngine {
             self.transition_expired_locks(now);
             return Ok(Vec::new());
         }
-        Ok(self
-            .advance(sales, snapshots, fees, now, false)?
-            .listed_orders)
+        Ok(self.advance(sales, snapshots, fees, now, false)?.listed_orders)
     }
 
     fn advance(

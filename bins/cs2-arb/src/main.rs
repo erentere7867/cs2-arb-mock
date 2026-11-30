@@ -1567,7 +1567,8 @@ amount = 100
             KillSwitch::new(),
         )
         .unwrap();
-        assert!(report.strategy("spread").unwrap().trade_count > 0);
+        // The bundled Rust tape's only spread bought on Waxpeer and sold on buy-only Skinport.
+        assert_eq!(report.strategy("spread").unwrap().trade_count, 0);
     }
 
     #[test]

@@ -1245,6 +1245,70 @@ mod tests {
         assert_eq!(json["strategies"][0]["orders_pending"], 1);
     }
 
+    fn spread_orders(
+        rows: &[(PriceSnapshot, u32, u32)],
+        depth: &crate::integrated::MarketDepth,
+    ) -> u32 {
+        use crate::integrated::{SimFillModel, SpreadAdapter};
+        use cs2_arb_strategy::{KillSwitch, RiskLimits, SpreadConfig};
+        let model = SimFillModel::new(depth, fees(), RiskLimits::default(), KillSwitch::new());
+        let quotes: Vec<PriceSnapshot> = rows.iter().map(|(quote, _, _)| quote.clone()).collect();
+        Backtester::with_fill_model(BacktestConfig::new(fees()), model)
+            .run(
+                SimulationMode,
+                &quotes,
+                &[],
+                &mut [Box::new(
+                    SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+                )],
+            )
+            .unwrap()
+            .totals
+            .orders_submitted
+    }
+
+    fn verified_sales(platform: Platform, price: i64, count: usize) -> Vec<cs2_arb_core::Sale> {
+        (0..count)
+            .map(|n| cs2_arb_core::Sale {
+                id: format!("{platform:?}-{n}"),
+                platform,
+                item: item(),
+                price: Money(price),
+                float_value: Some(0.18),
+                sold_at: t(0) - Duration::hours(n as i64 + 1),
+                verified: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spread_never_exits_on_buy_only_skinport() {
+        let rows = [
+            (snap(Platform::CsFloat, 0, 1000), 1, 70),
+            (snap(Platform::Skinport, 0, 1400), 1, 70),
+        ];
+        assert_eq!(spread_orders(&rows, &depth_with_snapshots(&rows)), 0);
+    }
+
+    #[test]
+    fn spread_exit_is_valued_from_verified_sales_not_the_ask() {
+        let rows = [
+            (snap(Platform::CsFloat, 0, 1000), 1, 70),
+            (snap(Platform::DMarket, 0, 1400), 1, 0),
+        ];
+        let mut below_cost = depth_with_snapshots(&rows);
+        below_cost.add_sales(verified_sales(Platform::DMarket, 1000, 20));
+        assert_eq!(spread_orders(&rows, &below_cost), 0);
+
+        let mut too_few = depth_with_snapshots(&rows);
+        too_few.add_sales(verified_sales(Platform::DMarket, 1400, 14));
+        assert_eq!(spread_orders(&rows, &too_few), 0);
+
+        let mut supported = depth_with_snapshots(&rows);
+        supported.add_sales(verified_sales(Platform::DMarket, 1400, 15));
+        assert_eq!(spread_orders(&rows, &supported), 1);
+    }
+
     #[test]
     fn dip_only_buys_when_recovery_to_the_mean_covers_fees() {
         use crate::integrated::{DipAdapter, SimFillModel};

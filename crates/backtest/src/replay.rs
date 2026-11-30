@@ -1304,6 +1304,11 @@ mod tests {
         too_few.add_sales(verified_sales(Platform::DMarket, 1400, 14));
         assert_eq!(spread_orders(&rows, &too_few), 0);
 
+        let mut repeated = depth_with_snapshots(&rows);
+        repeated.add_sales(verified_sales(Platform::DMarket, 1400, 8));
+        repeated.add_sales(verified_sales(Platform::DMarket, 1400, 8));
+        assert_eq!(spread_orders(&rows, &repeated), 0);
+
         let mut supported = depth_with_snapshots(&rows);
         supported.add_sales(verified_sales(Platform::DMarket, 1400, 15));
         assert_eq!(spread_orders(&rows, &supported), 1);
@@ -2225,6 +2230,7 @@ mod tests {
             cheap.item.clone(),
             vec![],
         );
+        depth.add_sales(verified_sales(Platform::DMarket, 3000, 20));
         let fees = fees();
         let model = SimFillModel::new(
             &depth,

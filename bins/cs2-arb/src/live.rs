@@ -288,6 +288,7 @@ pub async fn collect(
     sales_lookback_days: i64,
     max_listing_age: TimeDelta,
     history_retention: TimeDelta,
+    replay_from: Option<DateTime<Utc>>,
     sources: &MarketSources<'_>,
 ) -> Result<(Inputs, MarketHistory)> {
     let sales_lookback = TimeDelta::try_days(sales_lookback_days)
@@ -451,7 +452,10 @@ pub async fn collect(
             watch::drain(&queue, &mut events).await?;
         }
     }
-    let retain_since = started_at - history_retention;
+    // A paper-trading run replays from its start, so nothing after it is pruned.
+    let retain_since = replay_from.map_or(started_at - history_retention, |from| {
+        from.min(started_at - history_retention)
+    });
     queue
         .record_market_history(
             game,

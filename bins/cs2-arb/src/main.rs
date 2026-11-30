@@ -465,6 +465,17 @@ async fn run(
             ..
         } => {
             if let Some(platforms) = &live_platforms {
+                // An in-memory store is gone once collection closes it, and a
+                // SQLite URL is not a file the replay can reopen.
+                let replayable = database != ":memory:" && !database.starts_with("sqlite:");
+                if replay_from.is_some() && !replayable {
+                    return Err(Error::InvalidConfig(
+                        "--replay-from needs --database to be a file path".into(),
+                    ));
+                }
+                let replay_from = replay_from
+                    .or(settings.market_history.replay_from)
+                    .filter(|_| replayable);
                 let (inputs, history) = live::collect(
                     &config,
                     &fees,
@@ -482,18 +493,16 @@ async fn run(
                     settings.live_sales_lookback_days(),
                     settings.simulation.build()?.max_listing_age,
                     settings.market_history.retention()?,
+                    replay_from,
                     market_sources,
                 )
                 .await?;
-                // An in-memory store is gone once collection closes it, so only a file replays.
-                let configured = settings
-                    .market_history
-                    .replay_from
-                    .filter(|_| database != ":memory:");
-                if let Some(from) = replay_from.or(configured) {
+                if let Some(from) = replay_from {
+                    // Every configured venue, so a venue switched off for polling
+                    // keeps the trades it already made.
                     let (inputs, history) = recorded(
                         game,
-                        platforms,
+                        markets,
                         HistoricalArgs {
                             history_db: Some(PathBuf::from(&database)),
                             from: Some(from),
@@ -1059,6 +1068,31 @@ mod tests {
         }
         assert!(reports[0].contains("· 1 snapshots ·"), "{}", reports[0]);
         assert!(reports[1].contains("· 2 snapshots ·"), "{}", reports[1]);
+    }
+
+    #[tokio::test]
+    async fn replay_from_rejects_a_database_it_cannot_reopen() {
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/default.toml");
+        for database in [":memory:", "sqlite://events.db"] {
+            let cli = Cli::try_parse_from([
+                "cs2-arb",
+                "--config",
+                config,
+                "run-mock",
+                "--live-market-data",
+                "--database",
+                database,
+                "--replay-from",
+                "2000-01-01T00:00:00Z",
+            ])
+            .unwrap();
+            let sources = live::MarketSources {
+                secrets: &Secrets::default(),
+                base_url_override: Some("http://127.0.0.1:9"),
+            };
+            let err = run(cli, &sources, Vec::new()).await.unwrap_err();
+            assert!(err.to_string().contains("--replay-from"), "{err}");
+        }
     }
 
     #[tokio::test]

@@ -1249,8 +1249,16 @@ mod tests {
         rows: &[(PriceSnapshot, u32, u32)],
         depth: &crate::integrated::MarketDepth,
     ) -> u32 {
+        spread_orders_with(rows, depth, cs2_arb_strategy::SpreadConfig::default())
+    }
+
+    fn spread_orders_with(
+        rows: &[(PriceSnapshot, u32, u32)],
+        depth: &crate::integrated::MarketDepth,
+        config: cs2_arb_strategy::SpreadConfig,
+    ) -> u32 {
         use crate::integrated::{SimFillModel, SpreadAdapter};
-        use cs2_arb_strategy::{KillSwitch, RiskLimits, SpreadConfig};
+        use cs2_arb_strategy::{KillSwitch, RiskLimits};
         let model = SimFillModel::new(depth, fees(), RiskLimits::default(), KillSwitch::new());
         let quotes: Vec<PriceSnapshot> = rows.iter().map(|(quote, _, _)| quote.clone()).collect();
         Backtester::with_fill_model(BacktestConfig::new(fees()), model)
@@ -1259,7 +1267,7 @@ mod tests {
                 &quotes,
                 &[],
                 &mut [Box::new(
-                    SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+                    SpreadAdapter::new(config).with_sales(depth.sales()),
                 )],
             )
             .unwrap()
@@ -1303,6 +1311,14 @@ mod tests {
         let mut too_few = depth_with_snapshots(&rows);
         too_few.add_sales(verified_sales(Platform::DMarket, 1400, 14));
         assert_eq!(spread_orders(&rows, &too_few), 0);
+
+        let mut at_undercut = depth_with_snapshots(&rows);
+        at_undercut.add_sales(verified_sales(Platform::DMarket, 100, 20));
+        let undercut = cs2_arb_strategy::SpreadConfig {
+            sell_undercut: Money(100),
+            ..Default::default()
+        };
+        assert_eq!(spread_orders_with(&rows, &at_undercut, undercut), 0);
 
         let mut repeated = depth_with_snapshots(&rows);
         repeated.add_sales(verified_sales(Platform::DMarket, 1400, 8));

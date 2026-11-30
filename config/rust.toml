@@ -109,3 +109,5 @@ window_seconds = 1
 # plus its 7-day liquidity window.
 [market_history]
 retention_days = 40
+# Paper-trading start: each live batch replays everything recorded since then.
+replay_from = "2026-11-30T00:00:00Z"

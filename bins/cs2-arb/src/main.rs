@@ -64,6 +64,10 @@ enum Command {
         interval_seconds: u64,
         #[arg(long, default_value = DEFAULT_DB, requires = "live_market_data")]
         database: String,
+        /// After collecting, replay everything recorded in `--database` since this
+        /// time (RFC 3339); overrides `market_history.replay_from`.
+        #[arg(long, requires = "live_market_data")]
+        replay_from: Option<DateTime<Utc>>,
     },
     /// Replay recorded prices through the simulator.
     Backtest {
@@ -158,11 +162,17 @@ struct Settings {
 struct MarketHistorySettings {
     /// Days of quotes, verified sales and buy-book polls kept in the live store.
     retention_days: u32,
+    /// Start of the paper-trading run: each live batch replays everything recorded
+    /// since then, so positions, bids, reach and P&L carry across batches.
+    replay_from: Option<DateTime<Utc>>,
 }
 
 impl Default for MarketHistorySettings {
     fn default() -> Self {
-        Self { retention_days: 10 }
+        Self {
+            retention_days: 10,
+            replay_from: None,
+        }
     }
 }
 
@@ -451,9 +461,21 @@ async fn run(
             samples,
             interval_seconds,
             database,
+            replay_from,
             ..
         } => {
             if let Some(platforms) = &live_platforms {
+                // An in-memory store is gone once collection closes it, and a
+                // SQLite URL is not a file the replay can reopen.
+                let replayable = database != ":memory:" && !database.starts_with("sqlite:");
+                if replay_from.is_some() && !replayable {
+                    return Err(Error::InvalidConfig(
+                        "--replay-from needs --database to be a file path".into(),
+                    ));
+                }
+                let replay_from = replay_from
+                    .or(settings.market_history.replay_from)
+                    .filter(|_| replayable);
                 let (inputs, history) = live::collect(
                     &config,
                     &fees,
@@ -471,10 +493,27 @@ async fn run(
                     settings.live_sales_lookback_days(),
                     settings.simulation.build()?.max_listing_age,
                     settings.market_history.retention()?,
+                    replay_from,
                     market_sources,
                 )
                 .await?;
-                (inputs, None, Some(history))
+                if let Some(from) = replay_from {
+                    // Every configured venue, so a venue switched off for polling
+                    // keeps the trades it already made.
+                    let (inputs, history) = recorded(
+                        game,
+                        markets,
+                        HistoricalArgs {
+                            history_db: Some(PathBuf::from(&database)),
+                            from: Some(from),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                    (inputs, None, Some(history))
+                } else {
+                    (inputs, None, Some(history))
+                }
             } else {
                 let (inputs, tape) = offline(game, markets, history).await?;
                 (inputs, None, tape)
@@ -963,6 +1002,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replay_from_carries_recorded_batches_into_each_report() {
+        let database = tempfile::NamedTempFile::new().unwrap();
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/default.toml");
+        let mut reports = Vec::new();
+        for run_index in 0..2 {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/items"))
+                .respond_with(ResponseTemplate::new(403))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/listings"))
+                .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "60"))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/prices/snapshot"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true,
+                    "items": [{
+                        "name": "AK-47 | Redline (Field-Tested)",
+                        "item_id": format!("ask-{run_index}"),
+                        "price": 25000,
+                    }],
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/v1/buy-orders/snapshot"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "success": true,
+                    "offers": [],
+                })))
+                .mount(&server)
+                .await;
+            let cli = Cli::try_parse_from([
+                "cs2-arb",
+                "--config",
+                config,
+                "run-mock",
+                "--live-market-data",
+                "--samples",
+                "1",
+                "--database",
+                database.path().to_str().unwrap(),
+                "--replay-from",
+                "2000-01-01T00:00:00Z",
+            ])
+            .unwrap();
+            let sources = live::MarketSources {
+                secrets: &Secrets::default(),
+                base_url_override: Some(&server.uri()),
+            };
+            let mut report = tempfile::NamedTempFile::new().unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                run(cli, &sources, report.as_file_mut()),
+            )
+            .await
+            .expect("mock batch timed out")
+            .unwrap();
+            reports.push(read(report.path()).unwrap());
+        }
+        assert!(reports[0].contains("· 1 snapshots ·"), "{}", reports[0]);
+        assert!(reports[1].contains("· 2 snapshots ·"), "{}", reports[1]);
+    }
+
+    #[tokio::test]
+    async fn replay_from_rejects_a_database_it_cannot_reopen() {
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/default.toml");
+        for database in [":memory:", "sqlite://events.db"] {
+            let cli = Cli::try_parse_from([
+                "cs2-arb",
+                "--config",
+                config,
+                "run-mock",
+                "--live-market-data",
+                "--database",
+                database,
+                "--replay-from",
+                "2000-01-01T00:00:00Z",
+            ])
+            .unwrap();
+            let sources = live::MarketSources {
+                secrets: &Secrets::default(),
+                base_url_override: Some("http://127.0.0.1:9"),
+            };
+            let err = run(cli, &sources, Vec::new()).await.unwrap_err();
+            assert!(err.to_string().contains("--replay-from"), "{err}");
+        }
+    }
+
+    #[tokio::test]
     async fn skinport_cache_hits_do_not_add_regime_observations() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1132,7 +1265,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("events.db");
         let db = db.to_str().unwrap();
-        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/rust.toml");
+        // Without a replay start, each batch reports only its own samples.
+        let shipped = read(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/rust.toml"
+        )))
+        .unwrap();
+        let config = dir.path().join("rust.toml");
+        std::fs::write(
+            &config,
+            shipped
+                .lines()
+                .filter(|line| !line.starts_with("replay_from"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let config = config.to_str().unwrap();
         let sources = live::MarketSources {
             secrets: &Secrets::default(),
             base_url_override: Some(&server.uri()),

@@ -193,7 +193,7 @@ impl<'a> MarketView<'a> {
         quantity: u32,
     ) -> Result<Option<(Platform, &'a PriceSnapshot, Money)>> {
         best_fresh_exit(
-            quotes_for_key(self.latest, item, float_bucket),
+            quotes_for_key(self.latest, item, float_bucket).filter(|q| q.platform.is_sell_venue()),
             self.now,
             self.max_quote_age,
             |quote| self.seller_proceeds(quote, quantity),
@@ -655,7 +655,8 @@ impl<F: FillModel> Backtester<F> {
     ) -> Result<Money> {
         let pos = &lot.position;
         let best = best_fresh_exit(
-            quotes_for_key(latest, &pos.item, pos.float_bucket),
+            quotes_for_key(latest, &pos.item, pos.float_bucket)
+                .filter(|q| q.platform.is_sell_venue()),
             now,
             self.config.max_quote_age,
             |quote| {
@@ -2020,7 +2021,7 @@ mod tests {
     #[test]
     fn best_exit_prefers_fresh_quote_to_expired_higher_price() {
         let stale = snap(Platform::DMarket, 0, 2000);
-        let fresh = snap(Platform::Skinport, 2, 1000);
+        let fresh = snap(Platform::Waxpeer, 2, 1000);
         let latest = [stale, fresh.clone()]
             .into_iter()
             .map(|q| (QuoteKey::of(&q), q))
@@ -2052,19 +2053,19 @@ mod tests {
         use cs2_arb_strategy::{KillSwitch, RiskLimits};
 
         let mut fees = fees();
-        fees.skinport = cs2_arb_core::FeeSchedule {
+        fees.waxpeer = cs2_arb_core::FeeSchedule {
             seller_fee_pct: 0.0,
             seller_fixed_fee: Money(50),
-            ..fees.skinport
+            ..fees.waxpeer
         };
         fees.csfloat = cs2_arb_core::FeeSchedule {
             seller_fee_pct: 0.0,
             seller_fixed_fee: Money(0),
             ..fees.csfloat
         };
-        let skinport = snap(Platform::Skinport, 0, 1040);
+        let waxpeer = snap(Platform::Waxpeer, 0, 1040);
         let csfloat = snap(Platform::CsFloat, 0, 1000);
-        let latest = [skinport, csfloat.clone()]
+        let latest = [waxpeer, csfloat.clone()]
             .into_iter()
             .map(|q| (QuoteKey::of(&q), q))
             .collect();
@@ -2091,7 +2092,7 @@ mod tests {
             .best_exit(&csfloat.item, csfloat.float_bucket, 2)
             .unwrap()
             .unwrap();
-        assert_eq!((venue, proceeds), (Platform::Skinport, Money(2030)));
+        assert_eq!((venue, proceeds), (Platform::Waxpeer, Money(2030)));
         let lot = Lot {
             position: Position {
                 id: "lot".into(),
@@ -2268,7 +2269,7 @@ mod tests {
     fn expired_high_quote_does_not_mask_drawdown_or_inflate_final_mark() {
         let snapshots = [
             snap(Platform::CsFloat, 0, 1000),
-            snap(Platform::Skinport, 0, 2000),
+            snap(Platform::Waxpeer, 0, 2000),
             snap(Platform::CsFloat, 2, 600),
         ];
         let (report, log) = run_scripted(
@@ -2279,7 +2280,7 @@ mod tests {
         assert_eq!(log.fills.len(), 1);
         assert_eq!(report.totals.unrealized_pnl, Money(-422)); // 588 net exit − 1010 entry
         assert_eq!(report.totals.final_equity, Money(-422));
-        assert_eq!(report.totals.max_drawdown, Money(1252)); // 1840 initial mark − 588
+        assert_eq!(report.totals.max_drawdown, Money(1292)); // 1880 initial mark − 588
     }
 
     #[test]

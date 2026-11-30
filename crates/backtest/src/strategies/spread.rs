@@ -75,7 +75,10 @@ impl StrategyAdapter for SpreadStrategy {
                 continue;
             };
             let mut best_exit = None;
-            for quote in quotes.iter().filter(|q| q.platform != buy.platform) {
+            for quote in quotes
+                .iter()
+                .filter(|q| q.platform != buy.platform && q.platform.is_sell_venue())
+            {
                 let net = view.seller_proceeds(quote, self.quantity)?;
                 best_exit = Some(best_exit.map_or(net, |b: cs2_arb_core::Money| b.max(net)));
             }

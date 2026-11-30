@@ -59,9 +59,12 @@ impl MarketDepth {
     }
 
     /// Convert historical quotes into one-unit mock listings. A quote is not a sale.
+    /// Recorded quotes carry no venue listing id, so an ask that reappears at the
+    /// same venue, item, float bucket and price counts as the same listing: once a
+    /// simulated fill takes it, a later refresh of that ask cannot fill again.
     pub fn from_snapshots(snapshots: &[PriceSnapshot]) -> Self {
         let mut depth = Self::default();
-        for (index, quote) in snapshots.iter().enumerate() {
+        for quote in snapshots {
             depth
                 .frames
                 .entry(quote.observed_at)
@@ -69,7 +72,14 @@ impl MarketDepth {
                 .entry((quote.platform, quote.item.clone()))
                 .or_default()
                 .push(Listing {
-                    id: format!("quote-{index}"),
+                    id: format!(
+                        "quote-{:?}-{}-{:?}-{:?}-{}",
+                        quote.platform,
+                        quote.item.market_hash_name,
+                        quote.item.wear_tier,
+                        quote.float_bucket,
+                        quote.price.0
+                    ),
                     platform: quote.platform,
                     item: quote.item.clone(),
                     price: quote.price,

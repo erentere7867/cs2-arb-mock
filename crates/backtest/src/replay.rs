@@ -2178,13 +2178,19 @@ mod tests {
         let mut sales = Vec::new();
         for day in [0, 7] {
             for (bucket, price, float_value) in buckets {
-                let mut snapshot = snap(venue, day, price);
+                // A new day-7 listing a cent over the day-0 ask, which is already taken.
+                let ask = if day == 7 && price == 1000 {
+                    1001
+                } else {
+                    price
+                };
+                let mut snapshot = snap(venue, day, ask);
                 snapshot.float_bucket = bucket;
                 sales.extend((0..70).map(|n| cs2_arb_core::Sale {
                     id: format!("{day}-{bucket:?}-{n}"),
                     platform: venue,
                     item: snapshot.item.clone(),
-                    price: snapshot.price,
+                    price: Money(price),
                     float_value: Some(float_value),
                     sold_at: snapshot.observed_at,
                     verified: true,
@@ -2216,7 +2222,7 @@ mod tests {
                 (0, order(OrderSide::Buy, venue, 1, 1000, 0)),
                 (0, high_buy),
                 (7, order(OrderSide::Sell, venue, 1, 1000, 7)),
-                (7, order(OrderSide::Buy, venue, 1, 1000, 7)),
+                (7, order(OrderSide::Buy, venue, 1, 1001, 7)),
             ],
             log: std::rc::Rc::clone(&log),
         })];
@@ -2230,6 +2236,53 @@ mod tests {
             log.borrow().rejects
         );
         assert_eq!(log.borrow().fills.len(), 4);
+    }
+
+    #[test]
+    fn a_refreshed_recorded_ask_fills_only_once() {
+        use crate::integrated::{MarketDepth, SimFillModel};
+        use cs2_arb_strategy::{KillSwitch, RiskLimits};
+
+        let venue = Platform::CsFloat;
+        let snapshots = vec![
+            snap(venue, 0, 1000),
+            snap(venue, 1, 1000),
+            snap(venue, 2, 900),
+        ];
+        let mut depth = MarketDepth::from_snapshots(&snapshots);
+        depth.add_sales((0..70).map(|n| cs2_arb_core::Sale {
+            id: format!("sale-{n}"),
+            platform: venue,
+            item: snapshots[0].item.clone(),
+            price: Money(1000),
+            float_value: Some(0.20),
+            sold_at: snapshots[0].observed_at,
+            verified: true,
+        }));
+        let model = SimFillModel::new(&depth, fees(), RiskLimits::default(), KillSwitch::new());
+        let log = std::rc::Rc::default();
+        let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![Box::new(Scripted {
+            name: "s".into(),
+            script: (0..3)
+                .map(|day| (day, order(OrderSide::Buy, venue, 1, 1000, day)))
+                .collect(),
+            log: std::rc::Rc::clone(&log),
+        })];
+        Backtester::with_fill_model(BacktestConfig::new(fees()), model)
+            .run(SimulationMode, &snapshots, &[], &mut strategies)
+            .unwrap();
+        let prices: Vec<_> = log
+            .borrow()
+            .fills
+            .iter()
+            .map(|fill| fill.unit_price)
+            .collect();
+        assert_eq!(
+            prices,
+            vec![Money(1000), Money(900)],
+            "{:?}",
+            log.borrow().rejects
+        );
     }
 
     #[test]

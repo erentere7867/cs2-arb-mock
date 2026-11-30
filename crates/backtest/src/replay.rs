@@ -1227,7 +1227,9 @@ mod tests {
                 SimulationMode,
                 &rows.map(|(quote, _, _)| quote),
                 &[],
-                &mut [Box::new(SpreadAdapter::new(SpreadConfig::default()))],
+                &mut [Box::new(
+                    SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+                )],
             )
             .unwrap();
         assert_eq!(report.window.steps, 1);
@@ -1241,6 +1243,91 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["totals"]["orders_pending"], 1);
         assert_eq!(json["strategies"][0]["orders_pending"], 1);
+    }
+
+    fn spread_orders(
+        rows: &[(PriceSnapshot, u32, u32)],
+        depth: &crate::integrated::MarketDepth,
+    ) -> u32 {
+        spread_orders_with(rows, depth, cs2_arb_strategy::SpreadConfig::default())
+    }
+
+    fn spread_orders_with(
+        rows: &[(PriceSnapshot, u32, u32)],
+        depth: &crate::integrated::MarketDepth,
+        config: cs2_arb_strategy::SpreadConfig,
+    ) -> u32 {
+        use crate::integrated::{SimFillModel, SpreadAdapter};
+        use cs2_arb_strategy::{KillSwitch, RiskLimits};
+        let model = SimFillModel::new(depth, fees(), RiskLimits::default(), KillSwitch::new());
+        let quotes: Vec<PriceSnapshot> = rows.iter().map(|(quote, _, _)| quote.clone()).collect();
+        Backtester::with_fill_model(BacktestConfig::new(fees()), model)
+            .run(
+                SimulationMode,
+                &quotes,
+                &[],
+                &mut [Box::new(
+                    SpreadAdapter::new(config).with_sales(depth.sales()),
+                )],
+            )
+            .unwrap()
+            .totals
+            .orders_submitted
+    }
+
+    fn verified_sales(platform: Platform, price: i64, count: usize) -> Vec<cs2_arb_core::Sale> {
+        (0..count)
+            .map(|n| cs2_arb_core::Sale {
+                id: format!("{platform:?}-{n}"),
+                platform,
+                item: item(),
+                price: Money(price),
+                float_value: Some(0.18),
+                sold_at: t(0) - Duration::hours(n as i64 + 1),
+                verified: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn spread_never_exits_on_buy_only_skinport() {
+        let rows = [
+            (snap(Platform::CsFloat, 0, 1000), 1, 70),
+            (snap(Platform::Skinport, 0, 1400), 1, 70),
+        ];
+        assert_eq!(spread_orders(&rows, &depth_with_snapshots(&rows)), 0);
+    }
+
+    #[test]
+    fn spread_exit_is_valued_from_verified_sales_not_the_ask() {
+        let rows = [
+            (snap(Platform::CsFloat, 0, 1000), 1, 70),
+            (snap(Platform::DMarket, 0, 1400), 1, 0),
+        ];
+        let mut below_cost = depth_with_snapshots(&rows);
+        below_cost.add_sales(verified_sales(Platform::DMarket, 1000, 20));
+        assert_eq!(spread_orders(&rows, &below_cost), 0);
+
+        let mut too_few = depth_with_snapshots(&rows);
+        too_few.add_sales(verified_sales(Platform::DMarket, 1400, 14));
+        assert_eq!(spread_orders(&rows, &too_few), 0);
+
+        let mut at_undercut = depth_with_snapshots(&rows);
+        at_undercut.add_sales(verified_sales(Platform::DMarket, 100, 20));
+        let undercut = cs2_arb_strategy::SpreadConfig {
+            sell_undercut: Money(100),
+            ..Default::default()
+        };
+        assert_eq!(spread_orders_with(&rows, &at_undercut, undercut), 0);
+
+        let mut repeated = depth_with_snapshots(&rows);
+        repeated.add_sales(verified_sales(Platform::DMarket, 1400, 8));
+        repeated.add_sales(verified_sales(Platform::DMarket, 1400, 8));
+        assert_eq!(spread_orders(&rows, &repeated), 0);
+
+        let mut supported = depth_with_snapshots(&rows);
+        supported.add_sales(verified_sales(Platform::DMarket, 1400, 15));
+        assert_eq!(spread_orders(&rows, &supported), 1);
     }
 
     #[test]
@@ -1721,11 +1808,13 @@ mod tests {
             RiskLimits::default(),
             KillSwitch::new(),
         );
-        let mut strategies: Vec<Box<dyn StrategyAdapter>> =
-            vec![Box::new(SpreadAdapter::new(SpreadConfig {
+        let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![Box::new(
+            SpreadAdapter::new(SpreadConfig {
                 quantity: 2,
                 ..SpreadConfig::default()
-            }))];
+            })
+            .with_sales(depth.sales()),
+        )];
         let report = Backtester::with_fill_model(BacktestConfig::new(fees), model)
             .run(SimulationMode, &snapshots, &[], &mut strategies)
             .unwrap();
@@ -1784,10 +1873,13 @@ mod tests {
                     SimulationMode,
                     &snapshots,
                     &[],
-                    &mut [Box::new(SpreadAdapter::new(SpreadConfig {
-                        price_drift_pct_per_day: 5.0,
-                        ..SpreadConfig::default()
-                    }))],
+                    &mut [Box::new(
+                        SpreadAdapter::new(SpreadConfig {
+                            price_drift_pct_per_day: 5.0,
+                            ..SpreadConfig::default()
+                        })
+                        .with_sales(depth.sales()),
+                    )],
                 )
                 .unwrap();
             assert_eq!(report.trades.len(), usize::from(use_accounts));
@@ -1842,10 +1934,13 @@ mod tests {
                 SimulationMode,
                 &[],
                 &[],
-                &mut [Box::new(SpreadAdapter::new(SpreadConfig {
-                    price_drift_pct_per_day: 10.0,
-                    ..SpreadConfig::default()
-                }))],
+                &mut [Box::new(
+                    SpreadAdapter::new(SpreadConfig {
+                        price_drift_pct_per_day: 10.0,
+                        ..SpreadConfig::default()
+                    })
+                    .with_sales(depth.sales()),
+                )],
             )
             .unwrap_err();
         assert!(matches!(error, Error::InvalidConfig(message)
@@ -1889,11 +1984,14 @@ mod tests {
             }],
         );
         let strategies = || -> Vec<Box<dyn StrategyAdapter>> {
-            vec![Box::new(SpreadAdapter::new(SpreadConfig {
-                annual_opportunity_rate_pct: 0.0,
-                quantity: 2,
-                ..SpreadConfig::default()
-            }))]
+            vec![Box::new(
+                SpreadAdapter::new(SpreadConfig {
+                    annual_opportunity_rate_pct: 0.0,
+                    quantity: 2,
+                    ..SpreadConfig::default()
+                })
+                .with_sales(depth.sales()),
+            )]
         };
         let snapshot = Backtester::new(BacktestConfig::new(fees.clone()))
             .run(SimulationMode, &snapshots, &[], &mut strategies())
@@ -2148,6 +2246,7 @@ mod tests {
             cheap.item.clone(),
             vec![],
         );
+        depth.add_sales(verified_sales(Platform::DMarket, 3000, 20));
         let fees = fees();
         let model = SimFillModel::new(
             &depth,
@@ -2155,8 +2254,9 @@ mod tests {
             RiskLimits::default(),
             KillSwitch::new(),
         );
-        let mut strategies: Vec<Box<dyn StrategyAdapter>> =
-            vec![Box::new(SpreadAdapter::new(SpreadConfig::default()))];
+        let mut strategies: Vec<Box<dyn StrategyAdapter>> = vec![Box::new(
+            SpreadAdapter::new(SpreadConfig::default()).with_sales(depth.sales()),
+        )];
         let report = Backtester::with_fill_model(BacktestConfig::new(fees), model)
             .run(SimulationMode, &[cheap, expensive], &[], &mut strategies)
             .unwrap();

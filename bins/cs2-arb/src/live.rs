@@ -482,7 +482,7 @@ pub async fn collect(
             .filter(|sale| !fetched.contains(&(sale.platform, sale.id.clone()))),
     );
     let mut history = queue
-        .load_market_history(game, retain_since, Utc::now())
+        .load_market_history(game, started_at - history_retention, Utc::now())
         .await?;
     let in_scope = |platform, item: &ItemId| {
         seen.contains(item) && clients.iter().any(|(active, _)| *active == platform)

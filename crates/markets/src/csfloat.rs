@@ -233,6 +233,15 @@ pub fn parse_buy_orders(
     Ok(out)
 }
 
+/// CSFloat only exposes buy orders per listing, so without a buy-now listing the book is
+/// unknown rather than empty.
+fn no_listing_for_buy_orders(item: &ItemId) -> Error {
+    Error::InvalidData(format!(
+        "csfloat has no buy-now listing to read buy orders for {}",
+        item.market_hash_name
+    ))
+}
+
 fn id_string(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => s.clone(),
@@ -487,7 +496,8 @@ impl MarketClient for CsFloatClient {
     }
 
     /// Buy orders that would take the cheapest buy-now listing, reusing the listing id from
-    /// the latest `list_listings` and refreshing it once if that listing is gone.
+    /// the latest `list_listings` and refreshing it once if that listing is gone. With no
+    /// buy-now listing the book is unknown, so this errors instead of reporting it empty.
     async fn top_buy_orders(&self, item: &ItemId) -> Result<Vec<BuyOrder>> {
         validate_item(item)?;
         match self.cached_lowest_listing(item) {
@@ -497,13 +507,13 @@ impl MarketClient for CsFloatClient {
                 }) => {}
                 other => return other,
             },
-            Some(None) => return Ok(Vec::new()),
+            Some(None) => return Err(no_listing_for_buy_orders(item)),
             None => {}
         }
         self.list_listings(item).await?;
         match self.cached_lowest_listing(item).flatten() {
             Some(listing_id) => self.listing_buy_orders(item, &listing_id).await,
-            None => Ok(Vec::new()),
+            None => Err(no_listing_for_buy_orders(item)),
         }
     }
 }

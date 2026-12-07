@@ -403,7 +403,7 @@ async fn refreshes_a_sold_listing_once_before_reading_buy_orders() {
 }
 
 #[tokio::test]
-async fn no_buy_now_listing_means_no_buy_order_read() {
+async fn no_buy_now_listing_is_an_unknown_book_not_an_empty_one() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/api/v1/listings"))
@@ -412,7 +412,12 @@ async fn no_buy_now_listing_means_no_buy_order_read() {
         .mount(&server)
         .await;
     let cf = client(&server, None, Arc::new(NoopGate));
-    assert!(cf.top_buy_orders(&redline()).await.unwrap().is_empty());
+    for _ in 0..2 {
+        assert!(matches!(
+            cf.top_buy_orders(&redline()).await,
+            Err(Error::InvalidData(_))
+        ));
+    }
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 

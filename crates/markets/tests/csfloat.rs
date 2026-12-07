@@ -336,6 +336,8 @@ async fn reads_buy_orders_for_the_cheapest_listing_sorted_highest_first() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             { "market_hash_name": name, "hybrid_properties": {}, "price": 2100, "qty": 2 },
             { "market_hash_name": name, "hybrid_properties": {}, "price": 2250, "qty": 1 },
+            { "market_hash_name": name, "hybrid_properties": {"min_float": 0.15, "max_float": 0.18}, "price": 2400, "qty": 1 },
+            { "expression": "FloatValue < 0.16", "price": 2450, "qty": 1 },
             { "market_hash_name": "AWP | Asiimov (Field-Tested)", "price": 9900, "qty": 1 }
         ])))
         .expect(2)

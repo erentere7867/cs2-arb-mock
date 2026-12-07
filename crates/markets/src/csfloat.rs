@@ -24,7 +24,8 @@
 //!   an order). The read the csfloat.com item page uses is
 //!   `GET /api/v1/listings/<listing id>/buy-orders?limit=10`: a bare array of
 //!   `{market_hash_name, qty, price}` (cents), highest first, at most 10 rows, for the orders
-//!   that would buy that listing. Checked live 2026-12-07 (200 with or without a key); not in
+//!   that would buy that listing. Rows with a non-empty `hybrid_properties` (e.g.
+//!   `{"min_float": 0.07, "max_float": 0.15}`) are float-restricted and are dropped. Checked live 2026-12-07 (200 with or without a key); not in
 //!   any public wrapper. We read it for the cheapest buy-now listing seen by `list_listings`.
 //! - Rate limits: CSFloat returns `X-RateLimit-Limit/Remaining/Reset` (reset = unix seconds)
 //!   per csfloat_go / csfloat.py; numeric quotas are UNVERIFIED and left to the injected
@@ -182,6 +183,10 @@ struct RawSale {
 struct RawBuyOrder {
     #[serde(default)]
     market_hash_name: Option<String>,
+    /// Order restrictions such as `{"min_float": 0.07, "max_float": 0.15}`; empty when the
+    /// order buys any listing of the item.
+    #[serde(default)]
+    hybrid_properties: Option<serde_json::Value>,
     price: i64,
     #[serde(default = "default_buy_order_qty")]
     qty: u32,
@@ -210,10 +215,10 @@ pub fn parse_buy_orders(
     };
     let mut out = Vec::new();
     for row in raw {
-        if row
-            .market_hash_name
-            .as_deref()
-            .is_some_and(|name| name != item.market_hash_name)
+        // Only orders that buy any listing of the item are tier-wide; float-restricted or
+        // expression orders would overstate the bid for every other float.
+        if row.market_hash_name.as_deref() != Some(item.market_hash_name.as_str())
+            || !unrestricted(row.hybrid_properties.as_ref())
         {
             continue;
         }
@@ -231,6 +236,14 @@ pub fn parse_buy_orders(
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.price));
     Ok(out)
+}
+
+fn unrestricted(properties: Option<&serde_json::Value>) -> bool {
+    match properties {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::Object(map)) => map.is_empty(),
+        Some(_) => false,
+    }
 }
 
 /// CSFloat only exposes buy orders per listing, so without a buy-now listing the book is

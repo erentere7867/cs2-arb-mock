@@ -337,3 +337,56 @@ async fn parses_read_only_top_buy_orders_sorted_highest_first() {
     assert_eq!(orders[1].quantity, 2);
     server.verify().await;
 }
+
+#[tokio::test]
+async fn proxy_url_routes_requests_through_configured_http_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = listener.local_addr().unwrap();
+    let proxy_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = socket.read(&mut buf).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let body =
+            json!({"data": [listing(7, 2061, 0.25, "AK-47 | Redline (Field-Tested)", "buy_now")]})
+                .to_string();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        request
+    });
+
+    let cfg = CsFloatConfig {
+        base_url: "http://csfloat.test".into(),
+        proxy_url: Some(format!("http://{proxy_addr}")),
+        request_timeout: None,
+        ..CsFloatConfig::default()
+    };
+    assert!(!format!("{cfg:?}").contains(&proxy_addr.to_string()));
+    let cf = CsFloatClient::with_config(fees(), cfg, None, Arc::new(NoopGate), clock()).unwrap();
+    let listings = cf.list_listings(&redline()).await.unwrap();
+    let request = proxy_task.await.unwrap();
+
+    assert!(request.starts_with("GET http://csfloat.test/api/v1/listings?"));
+    assert_eq!(
+        listings.iter().map(|l| l.price).collect::<Vec<_>>(),
+        vec![Money(2061)]
+    );
+}
+
+#[test]
+fn rejects_unsupported_proxy_scheme() {
+    let cfg = CsFloatConfig {
+        proxy_url: Some("ftp://127.0.0.1:21".into()),
+        ..CsFloatConfig::default()
+    };
+    let err =
+        CsFloatClient::with_config(fees(), cfg, None, Arc::new(NoopGate), clock()).unwrap_err();
+    assert!(matches!(err, Error::InvalidConfig(_)), "{err:?}");
+}

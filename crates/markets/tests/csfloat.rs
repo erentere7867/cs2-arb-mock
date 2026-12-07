@@ -360,6 +360,34 @@ async fn reads_buy_orders_for_the_cheapest_listing_sorted_highest_first() {
     server.verify().await;
 }
 
+#[test]
+fn a_full_page_of_restricted_buy_orders_is_an_unknown_book() {
+    use cs2_arb_markets::csfloat::parse_buy_orders;
+    let name = "AK-47 | Redline (Field-Tested)";
+    let restricted = |n: usize| {
+        (0..n)
+            .map(|i| {
+                json!({
+                    "market_hash_name": name,
+                    "hybrid_properties": {"min_float": 0.15, "max_float": 0.18},
+                    "price": 2400 - i as i64,
+                    "qty": 1
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let now = chrono::Utc::now();
+    let full = serde_json::to_vec(&restricted(10)).unwrap();
+    assert!(matches!(
+        parse_buy_orders(&full, &redline(), now),
+        Err(Error::InvalidData(_))
+    ));
+    let short = serde_json::to_vec(&restricted(3)).unwrap();
+    assert!(parse_buy_orders(&short, &redline(), now)
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn refreshes_a_sold_listing_once_before_reading_buy_orders() {
     let server = MockServer::start().await;

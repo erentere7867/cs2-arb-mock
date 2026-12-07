@@ -75,7 +75,7 @@ pub const BUY_ORDERS_ENDPOINT: Endpoint = Endpoint {
 };
 
 /// Rows CSFloat returns per listing buy-orders read (larger limits are capped to this).
-const LISTING_BUY_ORDERS_LIMIT: &str = "10";
+const LISTING_BUY_ORDERS_ROWS: usize = 10;
 
 /// CSFloat API key. Never printed: `Debug` is redacted and there is no `Serialize`.
 #[derive(Clone)]
@@ -204,6 +204,9 @@ enum RawBuyOrders {
 }
 
 /// Parses a read-only buy-orders response into [`BuyOrder`] rows sorted highest bid first.
+///
+/// CSFloat returns only the top rows, so when a full page is all float-restricted the
+/// highest tier-wide bid may sit below it: that book is reported as unknown, not empty.
 pub fn parse_buy_orders(
     body: &[u8],
     item: &ItemId,
@@ -213,6 +216,8 @@ pub fn parse_buy_orders(
         RawBuyOrders::Wrapped { data } => data,
         RawBuyOrders::Bare(data) => data,
     };
+    let full_page = raw.len() >= LISTING_BUY_ORDERS_ROWS;
+    let mut restricted = 0usize;
     let mut out = Vec::new();
     for row in raw {
         // Only orders that buy any listing of the item are tier-wide; float-restricted or
@@ -220,6 +225,7 @@ pub fn parse_buy_orders(
         if row.market_hash_name.as_deref() != Some(item.market_hash_name.as_str())
             || !unrestricted(row.hybrid_properties.as_ref())
         {
+            restricted += 1;
             continue;
         }
         if row.qty == 0 || row.price <= 0 {
@@ -233,6 +239,12 @@ pub fn parse_buy_orders(
             quantity: row.qty,
             observed_at,
         });
+    }
+    if out.is_empty() && full_page && restricted > 0 {
+        return Err(Error::InvalidData(format!(
+            "csfloat buy orders for {} are all float-restricted in the returned top rows",
+            item.market_hash_name
+        )));
     }
     out.sort_by_key(|a| std::cmp::Reverse(a.price));
     Ok(out)
@@ -415,7 +427,8 @@ impl CsFloatClient {
     }
 
     async fn listing_buy_orders(&self, item: &ItemId, listing_id: &str) -> Result<Vec<BuyOrder>> {
-        let query = query_string(&[("limit", LISTING_BUY_ORDERS_LIMIT)]);
+        let limit = LISTING_BUY_ORDERS_ROWS.to_string();
+        let query = query_string(&[("limit", limit.as_str())]);
         let path = format!(
             "/api/v1/listings/{}/buy-orders?{query}",
             percent_encode(listing_id)

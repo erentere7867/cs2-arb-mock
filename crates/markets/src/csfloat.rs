@@ -20,13 +20,20 @@
 //!   `item{market_hash_name,float_value}`, `sold_at` (RFC 3339) — confirmed by csfloat_go and
 //!   csfloat-client. UNVERIFIED: presence of `id` on history rows (we synthesize one if
 //!   absent).
+//! - Buy orders: `GET /api/v1/buy-orders` answers 405 (it only accepts the POST that places
+//!   an order). The read the csfloat.com item page uses is
+//!   `GET /api/v1/listings/<listing id>/buy-orders?limit=10`: a bare array of
+//!   `{market_hash_name, qty, price}` (cents), highest first, at most 10 rows, for the orders
+//!   that would buy that listing. Checked live 2026-12-07 (200 with or without a key); not in
+//!   any public wrapper. We read it for the cheapest buy-now listing seen by `list_listings`.
 //! - Rate limits: CSFloat returns `X-RateLimit-Limit/Remaining/Reset` (reset = unix seconds)
 //!   per csfloat_go / csfloat.py; numeric quotas are UNVERIFIED and left to the injected
 //!   `RequestGate`.
 //! - UNVERIFIED: trade-hold information is not exposed by these endpoints, so
 //!   `trade_locked_until` is always `None`.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -63,8 +70,11 @@ pub const SALES_HISTORY_ENDPOINT: Endpoint = Endpoint {
 pub const BUY_ORDERS_ENDPOINT: Endpoint = Endpoint {
     platform: Platform::CsFloat,
     name: "csfloat.buy_orders",
-    path: "/api/v1/buy-orders",
+    path: "/api/v1/listings/{listing_id}/buy-orders",
 };
+
+/// Rows CSFloat returns per listing buy-orders read (larger limits are capped to this).
+const LISTING_BUY_ORDERS_LIMIT: &str = "10";
 
 /// CSFloat API key. Never printed: `Debug` is redacted and there is no `Serialize`.
 #[derive(Clone)]
@@ -308,6 +318,9 @@ pub struct CsFloatClient {
     config: CsFloatConfig,
     credentials: Option<CsFloatCredentials>,
     http: HttpCore,
+    /// Cheapest buy-now listing id per market hash name from the latest `list_listings`;
+    /// `None` when that read found no buy-now listing.
+    lowest_listing: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl std::fmt::Debug for CsFloatClient {
@@ -367,7 +380,29 @@ impl CsFloatClient {
             config,
             credentials,
             http,
+            lowest_listing: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn cached_lowest_listing(&self, item: &ItemId) -> Option<Option<String>> {
+        self.lowest_listing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&item.market_hash_name)
+            .cloned()
+    }
+
+    async fn listing_buy_orders(&self, item: &ItemId, listing_id: &str) -> Result<Vec<BuyOrder>> {
+        let query = query_string(&[("limit", LISTING_BUY_ORDERS_LIMIT)]);
+        let path = format!(
+            "/api/v1/listings/{}/buy-orders?{query}",
+            percent_encode(listing_id)
+        );
+        let body = self
+            .http
+            .get(&BUY_ORDERS_ENDPOINT, &path, self.headers()?)
+            .await?;
+        parse_buy_orders(&body, item, self.http.clock().now())
     }
 
     fn headers(&self) -> Result<HeaderMap> {
@@ -399,7 +434,18 @@ impl MarketClient for CsFloatClient {
             .http
             .get(&LISTINGS_ENDPOINT, &path, self.headers()?)
             .await?;
-        parse_listings(&body, item, self.http.clock().now())
+        let listings = parse_listings(&body, item, self.http.clock().now())?;
+        let mut cache = self
+            .lowest_listing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lowest = listings.iter().min_by_key(|l| l.price).map(|lowest| {
+            let raw_id = lowest.id.strip_prefix("csfloat:").unwrap_or(&lowest.id);
+            raw_id.to_owned()
+        });
+        cache.insert(item.market_hash_name.clone(), lowest);
+        drop(cache);
+        Ok(listings)
     }
 
     async fn recent_sales(&self, item: &ItemId, since: DateTime<Utc>) -> Result<Vec<Sale>> {
@@ -440,14 +486,24 @@ impl MarketClient for CsFloatClient {
         Ok(self.fees)
     }
 
+    /// Buy orders that would take the cheapest buy-now listing, reusing the listing id from
+    /// the latest `list_listings` and refreshing it once if that listing is gone.
     async fn top_buy_orders(&self, item: &ItemId) -> Result<Vec<BuyOrder>> {
         validate_item(item)?;
-        let query = query_string(&[("market_hash_name", item.market_hash_name.as_str())]);
-        let path = format!("{}?{query}", BUY_ORDERS_ENDPOINT.path);
-        let body = self
-            .http
-            .get(&BUY_ORDERS_ENDPOINT, &path, self.headers()?)
-            .await?;
-        parse_buy_orders(&body, item, self.http.clock().now())
+        match self.cached_lowest_listing(item) {
+            Some(Some(listing_id)) => match self.listing_buy_orders(item, &listing_id).await {
+                Err(Error::HttpStatus {
+                    status: 400 | 404, ..
+                }) => {}
+                other => return other,
+            },
+            Some(None) => return Ok(Vec::new()),
+            None => {}
+        }
+        self.list_listings(item).await?;
+        match self.cached_lowest_listing(item).flatten() {
+            Some(listing_id) => self.listing_buy_orders(item, &listing_id).await,
+            None => Ok(Vec::new()),
+        }
     }
 }

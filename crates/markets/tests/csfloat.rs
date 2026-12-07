@@ -206,8 +206,15 @@ async fn retry_after_silences_all_csfloat_routes_until_expiry() {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/api/v1/buy-orders"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .and(path("/api/v1/listings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [listing(2, 2061, 0.25, "AK-47 | Redline (Field-Tested)", "buy_now")]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings/2/buy-orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
         .expect(1)
         .mount(&server)
         .await;
@@ -230,7 +237,7 @@ async fn retry_after_silences_all_csfloat_routes_until_expiry() {
     }
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(cf.top_buy_orders(&redline()).await.unwrap().is_empty());
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
 
 #[tokio::test(start_paused = true)]
@@ -312,30 +319,101 @@ async fn retries_5xx_but_records_and_does_not_retry_429() {
 }
 
 #[tokio::test]
-async fn parses_read_only_top_buy_orders_sorted_highest_first() {
+async fn reads_buy_orders_for_the_cheapest_listing_sorted_highest_first() {
     let server = MockServer::start().await;
+    let name = "AK-47 | Redline (Field-Tested)";
     Mock::given(method("GET"))
-        .and(path("/api/v1/buy-orders"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "data": [
-                { "market_hash_name": "AK-47 | Redline (Field-Tested)", "price": 2100, "qty": 2 },
-                { "market_hash_name": "AK-47 | Redline (Field-Tested)", "price": 2250, "qty": 1 },
-                { "market_hash_name": "AWP | Asiimov (Field-Tested)", "price": 9900, "qty": 1 }
-            ]
+        .and(path("/api/v1/listings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [listing(8, 2399, 0.30, name, "buy_now"), listing(7, 2061, 0.25, name, "buy_now")]
         })))
         .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings/7/buy-orders"))
+        .and(query_param("limit", "10"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "market_hash_name": name, "hybrid_properties": {}, "price": 2100, "qty": 2 },
+            { "market_hash_name": name, "hybrid_properties": {}, "price": 2250, "qty": 1 },
+            { "market_hash_name": "AWP | Asiimov (Field-Tested)", "price": 9900, "qty": 1 }
+        ])))
+        .expect(2)
         .mount(&server)
         .await;
 
     let gate = Arc::new(RecordingGate::default());
     let cf = client(&server, None, gate);
-    let orders = cf.top_buy_orders(&redline()).await.unwrap();
-    assert_eq!(orders.len(), 2);
-    assert_eq!(orders[0].price, Money(2250));
-    assert_eq!(orders[0].quantity, 1);
-    assert_eq!(orders[1].price, Money(2100));
-    assert_eq!(orders[1].quantity, 2);
+    // No listing seen yet: the read fetches listings first, then reuses the cached id.
+    for _ in 0..2 {
+        let orders = cf.top_buy_orders(&redline()).await.unwrap();
+        assert_eq!(
+            orders
+                .iter()
+                .map(|o| (o.price, o.quantity))
+                .collect::<Vec<_>>(),
+            vec![(Money(2250), 1), (Money(2100), 2)]
+        );
+    }
     server.verify().await;
+}
+
+#[tokio::test]
+async fn refreshes_a_sold_listing_once_before_reading_buy_orders() {
+    let server = MockServer::start().await;
+    let name = "AK-47 | Redline (Field-Tested)";
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [listing(7, 2061, 0.25, name, "buy_now")]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [listing(9, 2070, 0.26, name, "buy_now")]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings/7/buy-orders"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings/9/buy-orders"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            { "market_hash_name": name, "price": 2000, "qty": 1 }
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cf = client(&server, None, Arc::new(NoopGate));
+    cf.list_listings(&redline()).await.unwrap();
+    let orders = cf.top_buy_orders(&redline()).await.unwrap();
+    assert_eq!(
+        orders.iter().map(|o| o.price).collect::<Vec<_>>(),
+        vec![Money(2000)]
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn no_buy_now_listing_means_no_buy_order_read() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/listings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cf = client(&server, None, Arc::new(NoopGate));
+    assert!(cf.top_buy_orders(&redline()).await.unwrap().is_empty());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]

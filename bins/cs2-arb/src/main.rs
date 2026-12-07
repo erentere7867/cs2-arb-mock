@@ -1148,14 +1148,19 @@ mod tests {
     #[tokio::test]
     async fn verified_sale_history_seeds_both_regime_anchors_on_the_first_batch() {
         let server = MockServer::start().await;
-        for endpoint in ["/api/v1/listings", "/api/v1/buy-orders"] {
-            Mock::given(method("GET"))
-                .and(path(endpoint))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
-                .expect(4)
-                .mount(&server)
-                .await;
-        }
+        Mock::given(method("GET"))
+            .and(path("/api/v1/listings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(4)
+            .mount(&server)
+            .await;
+        // No buy-now listing means there is no listing to read CSFloat buy orders for.
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/api/v1/listings/[^/]+/buy-orders$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .expect(0)
+            .mount(&server)
+            .await;
         let now = Utc::now() - TimeDelta::hours(1);
         let mut sales = Vec::new();
         for (item, float_value) in [

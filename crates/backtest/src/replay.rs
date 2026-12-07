@@ -1332,6 +1332,33 @@ mod tests {
     }
 
     #[test]
+    fn tier_only_spread_exit_counts_only_sales_the_sell_gate_counts() {
+        let tier_only = |platform, price| PriceSnapshot {
+            float_bucket: None,
+            ..snap(platform, 0, price)
+        };
+        let rows = [
+            (tier_only(Platform::CsFloat, 1000), 1, 70),
+            (tier_only(Platform::DMarket, 1400), 1, 0),
+        ];
+        let mut float_sales = depth_with_snapshots(&rows);
+        float_sales.add_sales(verified_sales(Platform::DMarket, 1400, 20));
+        assert_eq!(spread_orders(&rows, &float_sales), 0);
+
+        let mut float_less = depth_with_snapshots(&rows);
+        float_less.add_sales(
+            verified_sales(Platform::DMarket, 1400, 20)
+                .into_iter()
+                .map(|sale| cs2_arb_core::Sale {
+                    float_value: None,
+                    ..sale
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(spread_orders(&rows, &float_less), 1);
+    }
+
+    #[test]
     fn dip_only_buys_when_recovery_to_the_mean_covers_fees() {
         use crate::integrated::{DipAdapter, SimFillModel};
         use cs2_arb_strategy::{DipConfig, KillSwitch, RiskLimits};

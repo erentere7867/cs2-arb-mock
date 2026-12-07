@@ -1,5 +1,5 @@
 use chrono::TimeDelta;
-use cs2_arb_core::{Error, Money, Result};
+use cs2_arb_core::{Error, Money, OrderSide, Result};
 
 use crate::fees::RoundingMode;
 
@@ -11,13 +11,29 @@ pub fn valve_trade_hold() -> TimeDelta {
 }
 
 /// Which sales count toward an order's liquidity gate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LiquidityScope {
     /// Only sales on the platform the order executes on (default).
     #[default]
     OrderPlatform,
     /// Sales on any platform.
     AllPlatforms,
+    /// Buys count sales on any platform, sells only on the order platform. Taking a live
+    /// listing needs no sales tape on its venue; the sales show the lot has a market to exit
+    /// into, and the exit itself is gated on its own venue.
+    AllPlatformsForBuys,
+}
+
+impl LiquidityScope {
+    /// The scope that applies to an order on `side`.
+    pub fn for_side(self, side: OrderSide) -> Self {
+        match (self, side) {
+            (Self::AllPlatformsForBuys, OrderSide::Buy) => Self::AllPlatforms,
+            (Self::AllPlatformsForBuys, OrderSide::Sell) => Self::OrderPlatform,
+            (scope, _) => scope,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +43,8 @@ pub struct LiquidityConfig {
     /// Trailing window length in whole days. Default 7.
     pub window_days: u32,
     /// Max order quantity as a fraction of average daily volume, in basis points.
-    /// Default 1000 (10%). The cap is floored; a zero cap rejects the order.
+    /// Default 1000 (10%). The cap is floored, but a market that meets
+    /// `min_verified_sales` always takes one unit.
     pub max_adv_fraction_bps: u32,
     pub scope: LiquidityScope,
 }

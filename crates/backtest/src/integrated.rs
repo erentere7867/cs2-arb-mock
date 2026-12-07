@@ -8,7 +8,8 @@ use cs2_arb_core::{
     Order, OrderSide, Platform, Position, PriceSnapshot, Result, Sale, SimulationMode,
 };
 use cs2_arb_sim::venues::VenueTradeHold;
-use cs2_arb_sim::{wear::quote_bucket, MockExecutor, SimConfig};
+use cs2_arb_sim::wear::{order_matches_float, quote_bucket};
+use cs2_arb_sim::{MockExecutor, SimConfig};
 use cs2_arb_strategy::executor::execute_with_risk;
 use cs2_arb_strategy::regime::MarketRegime;
 use cs2_arb_strategy::{
@@ -413,7 +414,9 @@ impl SpreadAdapter {
     }
 
     /// 25th percentile of the sell venue's verified sales over the lookback, or `None` with
-    /// fewer than [`SPREAD_EXIT_MIN_SALES`]. A bucketed position counts only sales in its bucket.
+    /// fewer than [`SPREAD_EXIT_MIN_SALES`]. Only wear-comparable sales count, under the
+    /// executor's strict default (a tier-only position counts only float-less sales), so a
+    /// valued exit is one the sell gate also sees as liquid.
     fn sales_exit_value(
         &self,
         platform: Platform,
@@ -430,8 +433,13 @@ impl SpreadAdapter {
                     && &sale.item == item
                     && sale.sold_at > cutoff
                     && sale.sold_at <= now
-                    && (float_bucket.is_none()
-                        || sale.float_value.and_then(FloatBucket::from_float) == float_bucket)
+                    && order_matches_float(
+                        item.wear_tier,
+                        float_bucket,
+                        sale.item.wear_tier,
+                        sale.float_value,
+                        false,
+                    )
             })
             .map(|sale| sale.price.0)
             .collect();

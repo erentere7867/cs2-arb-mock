@@ -52,11 +52,19 @@ pub fn assess<'a>(
         })
         .count();
     let verified_sales = u32::try_from(count).unwrap_or(u32::MAX);
+    let meets_minimum = verified_sales >= config.min_verified_sales;
+    let cap = quantity_cap(config, verified_sales);
     LiquidityStats {
         verified_sales,
         window_days: config.window_days,
-        max_order_quantity: quantity_cap(config, verified_sales),
-        meets_minimum: verified_sales >= config.min_verified_sales,
+        // The minimum decides whether an item trades at all; the ADV fraction only sizes
+        // larger orders, so it never turns a tradeable market into zero units.
+        max_order_quantity: if meets_minimum && config.max_adv_fraction_bps > 0 {
+            cap.max(1)
+        } else {
+            cap
+        },
+        meets_minimum,
     }
 }
 

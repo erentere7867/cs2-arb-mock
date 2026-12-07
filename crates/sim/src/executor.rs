@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::book::MarketBook;
 use crate::clock::Clock;
-use crate::config::SimConfig;
+use crate::config::{LiquidityConfig, SimConfig};
 use crate::fees::{FeeBreakdown, PlatformFees};
 use crate::liquidity::{self, LiquidityStats};
 use crate::portfolio::{proportional_cost, LedgerEntry, Portfolio};
@@ -316,8 +316,12 @@ impl MockExecutor {
     }
 
     fn liquidity_at(&self, order: &Order, now: DateTime<Utc>) -> LiquidityStats {
+        let config = LiquidityConfig {
+            scope: self.config.liquidity.scope.for_side(order.side),
+            ..self.config.liquidity
+        };
         liquidity::assess(
-            &self.config.liquidity,
+            &config,
             self.book.sales_for(&order.item),
             order.platform,
             &order.item,

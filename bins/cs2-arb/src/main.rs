@@ -16,7 +16,7 @@ use cs2_arb_core::{
 use cs2_arb_events::queue::MarketHistory;
 use cs2_arb_events::EventQueue;
 use cs2_arb_sim::venues::{VenueAccounts, VenueAccountsConfig};
-use cs2_arb_sim::{FillLatency, LiquidityConfig, SimConfig};
+use cs2_arb_sim::{FillLatency, LiquidityConfig, LiquidityScope, SimConfig};
 use cs2_arb_strategy::regime::{MarketRegime, RegimeConfig};
 use cs2_arb_strategy::{
     DipConfig, KillSwitch, PegBidConfig, RelistConfig, RiskLimits, SpreadConfig,
@@ -198,6 +198,7 @@ struct SimulationSettings {
     minimum_verified_sales: Option<u32>,
     liquidity_window_days: Option<u32>,
     maximum_adv_fraction_bps: Option<u32>,
+    liquidity_scope: Option<LiquidityScope>,
 }
 
 impl Settings {
@@ -233,7 +234,7 @@ impl SimulationSettings {
                 max_adv_fraction_bps: self
                     .maximum_adv_fraction_bps
                     .unwrap_or(liquidity.max_adv_fraction_bps),
-                ..liquidity
+                scope: self.liquidity_scope.unwrap_or(liquidity.scope),
             },
             fill_latency: FillLatency {
                 min: TimeDelta::milliseconds(i64::from(self.fill_latency_min_milliseconds)),

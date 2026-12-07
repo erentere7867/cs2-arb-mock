@@ -183,6 +183,13 @@ recent_sales_window_hours = 24
 undercut = 1
 reprice_after_secs = 86400
 
+# Order gate in the simulator. A buy counts verified sales on any venue: taking a live
+# listing needs no sales tape on its own venue (Skinport publishes none), and the sales show
+# the lot has a market to exit into. Sells count only their own venue. Asks older than the
+# default 10 minutes never fill.
+[simulation]
+liquidity_scope = "all_platforms_for_buys"
+
 # Days of live quotes, verified sales and book polls kept in events.db for the
 # regime gate and `backtest --history-db`; 40 covers the dip's 30-day lookback
 # plus its 7-day liquidity window.

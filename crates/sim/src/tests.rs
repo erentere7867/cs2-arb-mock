@@ -447,36 +447,19 @@ fn liquidity_gate_counts_only_verified_comparable_trailing_sales() {
     h.exec
         .book_mut()
         .record_sale(sale("edge", Platform::CsFloat, Some(LOW_FLOAT), now));
-    assert_eq!(
-        h.reject(buy("b", 1, 1000)),
-        Rejection::LiquidityCapZero {
-            verified_sales: 10,
-            window_days: 7
-        }
-    );
+    assert_eq!(h.exec.submit(buy("b", 1, 1000)).unwrap().quantity, 1);
 }
 
 #[test]
-fn liquidity_cap_is_floor_of_ten_percent_adv_and_zero_rejects() {
-    // 69 sales: ADV 9.857/day, 10% = 0.98 -> floor 0 -> reject.
-    let mut h = harness().liquid_csfloat(69).with_listing(listing(
+fn liquidity_cap_is_floor_of_ten_percent_adv_with_one_unit_minimum() {
+    // 10 sales: ADV 1.43/day, 10% floors to 0, but a market meeting the minimum takes one.
+    let mut h = harness().liquid_csfloat(10).with_listing(listing(
         "l1",
         Platform::CsFloat,
         1000,
         5,
         Some(LOW_FLOAT),
     ));
-    assert_eq!(
-        h.reject(buy("b", 1, 1000)),
-        Rejection::LiquidityCapZero {
-            verified_sales: 69,
-            window_days: 7
-        }
-    );
-    // 70 sales: cap 1.
-    h.exec
-        .book_mut()
-        .record_sales(sales(1, Platform::CsFloat, Some(LOW_FLOAT), "x"));
     assert_eq!(h.exec.submit(buy("b", 5, 1000)).unwrap().quantity, 1);
 
     // 140 sales: cap 2, so a 5-unit order partially fills 2.
@@ -1149,4 +1132,36 @@ fn stateless_simulate_fill_wrapper() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("limit"));
+}
+
+#[test]
+fn all_platforms_for_buys_counts_any_venue_on_buys_and_own_venue_on_sells() {
+    let config = SimConfig {
+        liquidity: LiquidityConfig {
+            scope: LiquidityScope::AllPlatformsForBuys,
+            ..LiquidityConfig::default()
+        },
+        ..SimConfig::default()
+    };
+    // Every verified sale is on Skinport; the buy takes a CSFloat listing.
+    let mut h = harness_with(config, test_fees(), 1)
+        .liquid_skinport(35)
+        .with_listing(listing("l1", Platform::CsFloat, 1000, 1, Some(LOW_FLOAT)));
+    assert_eq!(h.exec.submit(buy("b", 1, 1000)).unwrap().quantity, 1);
+    // Default scope rejects the same buy: no CSFloat sales.
+    let mut h2 = harness().liquid_skinport(35).with_listing(listing(
+        "l1",
+        Platform::CsFloat,
+        1000,
+        1,
+        Some(LOW_FLOAT),
+    ));
+    assert!(matches!(
+        h2.reject(buy("b", 1, 1000)),
+        Rejection::InsufficientVerifiedSales { found: 0, .. }
+    ));
+    assert_eq!(
+        LiquidityScope::AllPlatformsForBuys.for_side(OrderSide::Sell),
+        LiquidityScope::OrderPlatform
+    );
 }

@@ -6,8 +6,9 @@
 //!
 //! Rules enforced on every order:
 //! * Liquidity gate: at least `min_verified_sales` (10) verified, wear-comparable
-//!   sales in the trailing `window_days` (7); quantity capped at
-//!   `floor(ADV * 10%)`, and a zero cap rejects.
+//!   sales in the trailing `window_days` (7), counted on the order's platform or, with
+//!   [`LiquidityScope::AllPlatformsForBuys`], on any platform for buys; quantity capped
+//!   at `floor(ADV * 10%)`, but never below one unit once the minimum is met.
 //! * Wear conditioning via core's `comparable_wear` (never across tiers or
 //!   low/high float buckets).
 //! * Stale (older than `max_listing_age`) and trade-locked listings never fill.

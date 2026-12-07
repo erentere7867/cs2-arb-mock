@@ -147,7 +147,15 @@ fn make_clients(
                     .map(|key| CsFloatCredentials::new(key.expose_secret()))
                     .transpose()?;
                 let mut config = CsFloatConfig::default();
-                sources.override_base_url(&mut config.base_url);
+                if sources.base_url_override.is_some() {
+                    sources.override_base_url(&mut config.base_url);
+                } else if let Some(proxy_url) = non_empty_env("CSFLOAT_PROXY_URL") {
+                    tracing::info!(
+                        proxy = %redact_url_for_log(&proxy_url),
+                        "routing CSFloat through CSFLOAT_PROXY_URL"
+                    );
+                    config.proxy_url = Some(proxy_url);
+                }
                 Box::new(ResilientMarket::new(
                     CsFloatClient::with_config(
                         schedule,

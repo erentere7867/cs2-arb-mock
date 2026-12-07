@@ -100,18 +100,32 @@ impl std::fmt::Debug for CsFloatCredentials {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CsFloatConfig {
     pub base_url: String,
+    /// Optional HTTP(S) or SOCKS5 proxy URL used only for CSFloat requests.
+    pub proxy_url: Option<String>,
     /// Listings page size (CSFloat maximum is 50).
     pub listings_limit: u32,
     pub request_timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for CsFloatConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CsFloatConfig")
+            .field("base_url", &self.base_url)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "<redacted>"))
+            .field("listings_limit", &self.listings_limit)
+            .field("request_timeout", &self.request_timeout)
+            .finish()
+    }
 }
 
 impl Default for CsFloatConfig {
     fn default() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.into(),
+            proxy_url: None,
             listings_limit: 50,
             request_timeout: Some(Duration::from_secs(30)),
         }
@@ -341,7 +355,13 @@ impl CsFloatClient {
                 "csfloat listings_limit must be 1..=50".into(),
             ));
         }
-        let http = HttpCore::new(&config.base_url, config.request_timeout, gate, clock)?;
+        let http = HttpCore::with_proxy(
+            &config.base_url,
+            config.request_timeout,
+            config.proxy_url.as_deref(),
+            gate,
+            clock,
+        )?;
         Ok(Self {
             fees,
             config,

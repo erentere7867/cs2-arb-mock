@@ -71,6 +71,11 @@ local `wireproxy` SOCKS5 tunnel) or `SKINPORT_BASE_URL` in
 `/home/ubuntu/cs2-arb-mock/.env`, clear `CS2_ARB_DISABLE_MARKETS`, and restart
 both mock units.
 
+CSFloat answers 429 ("too many requests from too many IPs") per source IP, with or
+without a key. To route only CSFloat reads through the same tunnel, set
+`CSFLOAT_PROXY_URL` (e.g. `socks5h://127.0.0.1:40000`) in `.env`, remove `csfloat`
+from `CS2_ARB_DISABLE_MARKETS`, and restart `cs2-arb-mock@cs2`.
+
 To block new simulated orders in both jobs, create
 `/home/ubuntu/cs2-arb-mock-data/KILL_SWITCH` (not a file in the checkout).
 To resume, remove the file and restart both mock units to clear the latched switch.
